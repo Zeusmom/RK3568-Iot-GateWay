@@ -1,0 +1,28 @@
+# 体积大、与源码无关
+tools/
+.screenshots/
+
+# 运行时数据
+gateway/data/
+*.db
+*.db-wal
+*.db-shm
+
+# Python
+**/__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 官方 Wiki 的大图
+docs/wiki/**/*.png
+docs/wiki/**/*.jpg
+docs/wiki/**/*.jpeg
+docs/wiki/**/*.gif

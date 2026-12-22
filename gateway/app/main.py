@@ -1,0 +1,260 @@
+"""FastAPI 应用：网页仪表盘 + WebSocket 实时推送 + 控制命令。
+
+接口与 STM32 工程 tools/web/server.py 保持一致，前端页面可直接复用：
+  GET  /                 仪表盘页面
+  GET  /api/latest       最新一帧 + 在线状态
+  GET  /api/history      历史曲线点（?minutes=N）
+  GET  /api/health       网关自检信息
+  POST /api/control      下发命令 {"cmd","val"}
+  WS   /ws               实时推送
+"""
+
+import asyncio
+import os
+import time
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+import config
+from app.alarm import AlarmEngine
+from app.bus import Bus
+from app.forwarder import Forwarder
+from app.mqtt_link import MqttLink
+from app.sources import start_sources, sim_set_interval
+from app.store import Store
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATIC_DIR = os.path.join(BASE_DIR, "web")
+STARTED_AT = time.time()
+
+bus = Bus(config.MAX_POINTS, config.OFFLINE_SEC)
+store = Store(config.DB_PATH, config.KEEP_DAYS)
+mqtt_link = MqttLink(config)
+forwarder = Forwarder(config, store)
+alarm = AlarmEngine(store, config.ALARM_RULES_PATH, mqtt_link.publish_alarm)
+
+ALLOWED_CMDS = ("led", "beep", "interval")
+state = {"led": 0, "beep": 0, "interval": int(config.SIM_INTERVAL_S)}
+
+
+def _apply_control(name: str, val):
+    """执行下行命令；模拟模式下 interval 直接改变上报节奏。"""
+    if name == "interval":
+        seconds = max(1, min(300, int(val)))
+        state["interval"] = seconds
+        sim_set_interval(seconds)
+        print(f"[CMD] interval -> {seconds}s")
+    else:
+        state[name] = 1 if val in (None, 1, True) else 0
+        print(f"[CMD] {name} -> {state[name]}")
+
+
+@asynccontextmanager
+async def lifespan(app):
+    store.open()
+    bus.add_listener(store.insert)
+    if config.ALARM_ENABLED:
+        bus.add_listener(alarm.evaluate)      # 阈值判断 + 事件落库 + MQTT 外发
+
+    # MQTT 三件事：当数据源收帧、转发上行、接收下行命令
+    loop = asyncio.get_running_loop()
+    last_frame = {"ts": 0.0}
+
+    def _ingest(sample):
+        # 用相邻帧间隔反推真实上报周期（比配置值更可信，STM32 侧可远程改）
+        ts = sample.get("ts") or time.time()
+        prev = last_frame["ts"]
+        if prev and 1.0 <= ts - prev <= 600.0:
+            state["interval"] = int(round(ts - prev))
+        last_frame["ts"] = ts
+        # paho 在自己的线程回调，这里切回事件循环再进总线
+        asyncio.run_coroutine_threadsafe(bus.publish(sample), loop)
+
+    mqtt_link.on_sample = _ingest
+    mqtt_link.on_control = _apply_control
+    mqtt_link.start()
+
+    if config.MQTT_FORWARD:
+        bus.add_listener(mqtt_link.publish_up)
+
+    # 北向补传：断网时数据只在库里堆着，恢复后按顺序补发
+    forwarder.start()
+
+    tasks = await start_sources(config, bus)
+    print(f"[WEB] http://0.0.0.0:{config.HTTP_PORT}")
+    yield
+
+    for task in tasks:
+        task.cancel()
+    forwarder.stop()
+    mqtt_link.stop()
+    store.close()
+
+
+app = FastAPI(title="K1 MINI IoT Edge Gateway", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.get("/")
+def index():
+    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+
+
+@app.get("/api/latest")
+def api_latest():
+    return {
+        "online": bus.online(),
+        "count": len(bus.samples),
+        "topic": {"up": mqtt_link.topic_up, "down": mqtt_link.topic_down},
+        "sample": bus.latest(),
+        "sources": {
+            "sim": config.SIM_ENABLED,
+            "serial": config.SERIAL_ENABLED,
+            "tcp": config.TCP_ENABLED,
+            "mqtt": config.MQTT_SOURCE_ENABLED,
+        },
+        "state": state,
+    }
+
+
+@app.get("/api/history")
+def api_history(minutes: int = 0):
+    """时间窗历史：优先查库（长时间窗也能拿全），库里没数据才退回内存。"""
+    if minutes > 0:
+        points = store.history(minutes * 60)
+        if points:
+            return {"points": points, "origin": "db"}
+    return {"points": bus.history(minutes), "origin": "memory"}
+
+
+@app.get("/api/health")
+def api_health():
+    return {
+        "ok": True,
+        "ts": round(time.time(), 1),
+        "uptime_s": round(time.time() - STARTED_AT, 0),
+        "mqtt": {
+            "enabled": config.MQTT_ENABLED,
+            "connected": mqtt_link.connected,
+            "host": config.MQTT_HOST,
+            "topic": mqtt_link.topic_up,
+        },
+        "db_rows": store.count(),
+        "memory_points": len(bus.samples),
+        "clients": len(bus.clients),
+        "state": state,
+    }
+
+
+@app.get("/api/status")
+def api_status():
+    """链路与运行状态：前端顶部的链路状态条靠它判断每一段是否在线。"""
+    sample = bus.latest()
+    age = round(time.time() - bus.last_rx, 1) if bus.last_rx else None
+    return {
+        "ts": round(time.time(), 1),
+        "uptime_s": round(time.time() - STARTED_AT, 0),
+        "online": bus.online(),
+        "last_age_s": age,
+        "source": sample.get("source") if sample else None,
+        "seq": sample.get("seq") if sample else None,
+        "count": len(bus.samples),
+        "db_rows": store.count(),
+        "clients": len(bus.clients),
+        "mqtt": {
+            "enabled": config.MQTT_ENABLED,
+            "connected": mqtt_link.connected,
+            "host": config.MQTT_HOST,
+            "port": config.MQTT_PORT,
+            "topic": mqtt_link.topic_up,
+        },
+        "sources": {
+            "sim": config.SIM_ENABLED,
+            "serial": config.SERIAL_ENABLED,
+            "tcp": config.TCP_ENABLED,
+            "mqtt": config.MQTT_SOURCE_ENABLED,
+        },
+        "forward": forwarder.stats(),
+        "alarm": alarm.brief(),
+        "state": state,
+    }
+
+
+class Control(BaseModel):
+    cmd: str
+    val: int | None = None
+
+
+@app.get("/api/logs")
+async def api_logs(source: str = "gateway", lines: int = 200, grep: str = ""):
+    """网页日志页：返回 systemd journal 的尾部若干行。"""
+    from app.logs import UNITS, tail
+
+    if source not in UNITS:
+        raise HTTPException(400, f"source 只支持 {list(UNITS)}")
+    return await tail(source, lines, grep.strip())
+
+
+@app.get("/api/alarm")
+def api_alarm():
+    """当前规则 + 正在告警的条目。"""
+    return alarm.snapshot()
+
+
+class RulesUpdate(BaseModel):
+    hold_s: float | None = None
+    rules: list[dict] | None = None
+
+
+@app.post("/api/alarm/rules")
+def api_alarm_rules(u: RulesUpdate):
+    """前端改阈值：只接受 lo/hi/enabled 与 hold_s，改完立即生效并持久化。"""
+    return alarm.update(u.model_dump(exclude_none=True))
+
+
+@app.get("/api/events")
+def api_events(limit: int = 100):
+    return {"events": store.list_events(limit), "total": store.count_events()}
+
+
+@app.post("/api/control")
+def api_control(c: Control):
+    if c.cmd not in ALLOWED_CMDS:
+        raise HTTPException(400, f"cmd 只支持 {list(ALLOWED_CMDS)}")
+
+    if c.cmd == "interval":
+        if c.val is None:
+            raise HTTPException(400, "interval 需要 val（1~300 秒）")
+        val = max(1, min(300, c.val))
+    else:
+        val = 1 if (c.val is None or c.val) else 0
+
+    _apply_control(c.cmd, val)
+    sent = mqtt_link.publish_cmd(c.cmd, val)
+    return {"sent": sent, "topic": mqtt_link.topic_down,
+            "payload": {"cmd": c.cmd, "val": val}}
+
+
+@app.websocket("/ws")
+async def ws_endpoint(ws: WebSocket):
+    await ws.accept()
+    bus.clients.add(ws)
+    try:
+        await ws.send_json({
+            "type": "hello",
+            "online": bus.online(),
+            "count": len(bus.samples),
+            "sample": bus.latest(),
+        })
+        while True:
+            await ws.receive_text()       # 前端不主动发消息，仅用于感知断开
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        bus.clients.discard(ws)

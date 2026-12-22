@@ -1,0 +1,83 @@
+"""网关运行配置：全部可用环境变量覆盖，默认值面向本板（K1 MINI / Ubuntu 24.04）。
+
+数据源可同时开启多个，上行报文格式与 STM32 固件 app_pack.c 完全一致：
+    {"id":"42","params":{"temp":"25.5","humi":"56.0","lux":"320","uv":"1.2",
+                         "press":"1013.2","temp_ext":"26.6","humi_ext":"68.7"}}
+无效通道用字符串 "null"。
+"""
+
+import os
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, default))
+    except ValueError:
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, default))
+    except ValueError:
+        return default
+
+
+# ---------------------------- 数据源 ----------------------------
+SIM_ENABLED = _env_bool("SIM_ENABLED", True)          # 模拟数据（无 STM32 时用）
+SIM_INTERVAL_S = _env_float("SIM_INTERVAL_S", 2.0)    # 模拟上报周期
+
+SERIAL_ENABLED = _env_bool("SERIAL_ENABLED", False)   # 串口接 STM32（UART3）
+SERIAL_PORT = os.getenv("SERIAL_PORT", "/dev/ttyS3")
+SERIAL_BAUD = _env_int("SERIAL_BAUD", 115200)
+
+TCP_ENABLED = _env_bool("TCP_ENABLED", False)         # 双网口：STM32 走以太网推 JSON 行
+TCP_PORT = _env_int("TCP_PORT", 9000)
+
+# ---------------------------- 北向 MQTT ----------------------------
+MQTT_ENABLED = _env_bool("MQTT_ENABLED", True)
+MQTT_HOST = os.getenv("MQTT_HOST", "127.0.0.1")
+MQTT_PORT = _env_int("MQTT_PORT", 1883)
+MQTT_CLIENT_ID = os.getenv("MQTT_CLIENT_ID", "k1mini-gateway")
+MQTT_USER = os.getenv("MQTT_USER", "")
+MQTT_PASS = os.getenv("MQTT_PASS", "")
+MQTT_TOPIC = os.getenv("MQTT_TOPIC", "edge/property")  # 与固件 CLOUD_TOPIC_POST 对齐
+MQTT_PUBLISH_S = _env_float("MQTT_PUBLISH_S", 2.0)     # 上行节流
+
+# STM32 经 ESP8266 直接把同一主题的帧发到本机 mosquitto 时，把 MQTT 也当成数据源：
+#   开启后网关从 MQTT 收帧入库/上网页，并且默认不再向同主题转发（避免自己收自己）。
+MQTT_SOURCE_ENABLED = _env_bool("MQTT_SOURCE_ENABLED", False)
+MQTT_FORWARD = _env_bool("MQTT_FORWARD", not MQTT_SOURCE_ENABLED)
+
+# ---------------------------- 北向补传（上云） ----------------------------
+# 南向：STM32 -> 本机 mosquitto(1883) -> 网关
+# 北向：网关 -> 云端 broker(默认 1884) -> cloud/property
+# 云端断开时数据只在 SQLite 里堆着（fwd=0），恢复后按 rowid 顺序 QoS1 补发。
+CLOUD_ENABLED = _env_bool("CLOUD_ENABLED", True)
+CLOUD_HOST = os.getenv("CLOUD_HOST", "127.0.0.1")
+CLOUD_PORT = _env_int("CLOUD_PORT", 1884)
+CLOUD_TOPIC = os.getenv("CLOUD_TOPIC", "cloud/property")
+CLOUD_CLIENT_ID = os.getenv("CLOUD_CLIENT_ID", "k1mini-forwarder")
+CLOUD_USER = os.getenv("CLOUD_USER", "")
+CLOUD_PASS = os.getenv("CLOUD_PASS", "")
+CLOUD_BATCH = _env_int("CLOUD_BATCH", 50)             # 每轮补传条数
+CLOUD_POLL_S = _env_float("CLOUD_POLL_S", 0.5)        # 补传轮询间隔
+
+# ---------------------------- 告警 ----------------------------
+ALARM_ENABLED = _env_bool("ALARM_ENABLED", True)
+ALARM_RULES_PATH = os.getenv("ALARM_RULES_PATH", "data/rules.json")
+ALARM_TOPIC = os.getenv("ALARM_TOPIC", "edge/alarm")
+
+# ---------------------------- Web / 存储 ----------------------------
+HTTP_PORT = _env_int("HTTP_PORT", 8000)
+DB_PATH = os.getenv("DB_PATH", "data/gateway.db")
+OFFLINE_SEC = _env_float("OFFLINE_SEC", 30.0)          # 超过该时长无数据判离线
+MAX_POINTS = _env_int("MAX_POINTS", 1800)              # 内存曲线点数（约 1 小时 @2s）
+KEEP_DAYS = _env_int("KEEP_DAYS", 7)                   # SQLite 保留天数

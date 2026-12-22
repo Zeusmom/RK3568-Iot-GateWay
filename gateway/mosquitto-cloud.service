@@ -1,0 +1,12 @@
+[Unit]
+Description=Demo Cloud MQTT Broker (1884, store-and-forward target)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/mosquitto -c /home/kickpi/iot-gateway/cloud-broker.conf
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
