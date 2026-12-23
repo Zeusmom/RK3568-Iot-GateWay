@@ -1,60 +1,192 @@
-# RK3568 / KICKPI K1 MINI 资料库
+# STM32 + ARM Linux 异构数据采集与监控终端
 
-> 目标：把 K1 MINI（RK3568）做成"物联网工业网络终端"，先无屏开发，跑通后再接屏幕；复用 `D:\EveryProject\STM32F4Project\IoTEdgeGateway` 的 STM32 工程。
+> 在一块 KICKPI K1 MINI（RK3568）上做的**工业边缘网关**：STM32F407 负责传感器采集与执行器控制，
+> RK3568 跑 Ubuntu 承担接入、存储、断网补传、阈值告警与可视化，同时提供 **Web** 和 **Qt** 两套界面。
+> 开发全程无屏（SSH + VNC），复用了 `D:\EveryProject\STM32F4Project\IoTEdgeGateway` 的 STM32 工程。
 
-## 先看这三条结论
+![深色主页](docs/screenshots/qt-q_home.png)
 
-1. **无屏开发完全可行**：烧录 Linux（Debian/Ubuntu）镜像后不接屏，用 **SSH（网口 DHCP）+ 调试串口（USB-TTL，1500000 8N1）** 登录；绿灯常亮 + 蓝灯闪烁 = 系统正常。
-2. **开发工具**：PC 上 **VS Code + Remote-SSH** 直接编辑/运行板上的代码（最推荐）；MobaXterm 做串口 + SSH + SCP；板上 `apt install build-essential python3` 即可板内编译，**不需要交叉编译也能开始**。
-3. **不需要编译 SDK**：写应用（Python/C/C++/Go）、装 MQTT/Web/Modbus 都直接用官方镜像 + apt/pip。只有要改 **U-Boot/内核/设备树/根文件系统出镜像** 时才需要 SDK（Ubuntu 22.04 主机，16GB+ 内存、500GB 硬盘）。
+## 1. 做了什么
 
-## 文档导航
-
-| 文档 | 内容 |
+| 能力 | 说明 |
 |---|---|
-| [docs/开发日志.md](docs/开发日志.md) | **开发日志**：环境基线、按时间记录的关键步骤与验证结果、事故复盘（如掉电短路）、已知问题、待办 |
-| [docs/K1MINI-开发指南.md](docs/K1MINI-开发指南.md) | **主文档**：板卡参数、按键/LED、40Pin 引脚与电平、烧录步骤（USB/TF）、无屏登录（SSH/串口/WiFi/ADB）、工具选型、SDK 要不要编、外设要点、接屏幕、常见坑 |
-| [docs/物联网终端-移植方案.md](docs/物联网终端-移植方案.md) | **与 STM32 `IoTEdgeGateway` 结合的实施方案**：推荐架构、接线（STM32 USART6 ↔ K1 MINI UART3）、JSON 行协议、两侧改动、功能对照、M0~M5 分阶段验收 |
-| [docs/环境安装清单.md](docs/环境安装清单.md) | **装什么、什么时候装**：PC 工具、板内开发包、编译链（板内/交叉/SDK）、Qt 三条路线、以后做安防监控/车载系统要加装的包 |
-| [docs/资料下载链接.md](docs/资料下载链接.md) | 百度网盘链接汇总：K1 MINI 镜像、RK356x-3588 SDK、原理图、RK3568 数据手册、DriverAssitant/RKDevTool/SDDiskTool/MobaXterm/ADB |
-| [docs/wiki/](docs/wiki/) | **50 篇官方 Wiki 离线副本**（Markdown + 本地图片，约 77MB）：K1 MINI 手册、镜像安装、SDK 编译、串口/SSH、GPIO/UART/I2C/SPI/CAN/PWM/ADC/RTC/DTS/LCD、Linux 定制、网络、VNC、Docker、Qt、看门狗、NPU、常见问题 |
-| [tools/fetch_wiki.py](tools/fetch_wiki.py) | 离线文档更新脚本：`python tools/fetch_wiki.py --force` |
+| 实时采集 | 温度 / 湿度 / 光照 / 气压 / 紫外 / 外部温湿度，STM32 周期上报，周期可下发 |
+| 链路诊断 | 采集端 → WiFi → 网关 → MQTT → 云端补传 → 显示端，逐段亮灯判断 |
+| 断网补传 | 采到即入库，`fwd=0` 当持久化队列；云端恢复后按行号补发，QoS1 逐条确认后置 1 |
+| 阈值告警 | 规则前端可编辑（下限/上限/启用），`hold_s` 防抖，触发与恢复都落库并发 `edge/alarm` |
+| 远程控制 | 下行 `led` / `beep` / `interval`，上报周期 1~300 秒 |
+| 页面看日志 | 通过 `journalctl` 读网关 / mosquitto / 云端 broker 日志，不依赖 SSH |
+| 双前端 | Web 单文件（Canvas 手绘图表，零 CDN）+ Qt 5.15 桌面端，都支持深/浅主题 |
 
-## 5 分钟上手路径
+## 2. 系统架构
 
-1. **下资料**：按 [docs/资料下载链接.md](docs/资料下载链接.md) 下载 `DriverAssitant`、`RKDevTool` 和 K1 MINI 的 Debian/Ubuntu 镜像（读云盘里的 `使用说明（必读）.txt`）。
-2. **烧录**：装 DriverAssitant → 开 RKDevTool → 板子进 **LOADER 模式**（断电长按 RECOVERY + 上电，或通电长按 RECOVERY + 短按 RESET）→ Upgrade Firmware 选 `.img` → Upgrade → 等重启（绿常亮 + 蓝闪烁）。
-3. **无屏登录**：
-   - 网线接路由器 → 路由器里查 IP → `ssh kickpi@<IP>`（Ubuntu）或 `ssh linaro@<IP>`（Debian），密码同名（root/root 亦可）；
-   - 同时接好 USB-TTL 到 40Pin **Pin35/37/39**（交叉 TX/RX、GND 共地、VCC 不接），MobaXterm 串口 **1500000**，作为保底通道。
-4. **建开发环境**：VS Code 装 Remote-SSH 连板子；板上 `sudo apt update && sudo apt install -y build-essential git python3 python3-pip`；`sudo usermod -aG dialout $USER`。
-5. **接 STM32**：按 [docs/物联网终端-移植方案.md](docs/物联网终端-移植方案.md) 第 3 节把 STM32 **PC6(TX)→Pin10、PC7(RX)←Pin8、GND↔GND**，先验证串口 JSON 行，再跑网关程序。
+```
+       温度/湿度/光照/气压/紫外/外部探头 + LED/蜂鸣器
+                          │
+                  STM32F407（采集 + 执行）
+                          │ UART
+                     ESP8266（MQTT 客户端）
+                          │ WiFi 2.4G
+                          ▼
+        ┌──────── mosquitto :1883 ────────┐   edge/property
+        │                                 │
+        │        RK3568 · Ubuntu 24.04    │
+        │   ┌─────────────────────────┐   │
+        └──▶│ 边缘网关 Python/FastAPI │   │  systemd: iot-gateway
+            │  ├ SQLite(WAL) samples   │   │
+            │  ├ SQLite events         │   │
+            │  ├ 补传队列 fwd=0/1      │───┼──▶ cloud/property
+            │  ├ 告警引擎（阈值+防抖） │───┼──▶ edge/alarm
+            │  └ HTTP :8000 + WS /ws   │   │
+            └───────────┬─────────────┘   │
+                        │                 │
+            ┌───────────┴───────────┐     │
+            ▼                       ▼     ▼
+       Web 前端               Qt 5.15 显示端
+   （单文件 Canvas）        （Widgets + QtCharts）
+```
 
-## 目录结构
+MQTT 报文与 STM32 固件 `app_pack.c` 一致，固件侧只改了 4 个宏（broker 地址、端口、UID、主题）：
+
+```json
+{"id":"<seq>","params":{"temp":"6.1","humi":"61.4","lux":"44","press":"1016.5","uv":"0.0","temp_ext":"6.8","humi_ext":"61.0"}}
+```
+
+## 3. 界面
+
+| 页面 | 内容 |
+|---|---|
+| 主页 | 6 指标曲线，时间窗 5/30/120 分钟，Y 轴精度可调（自动/0/1/2/3 位） |
+| 状态 | 6 段链路逐段诊断 + 汇总（库中行数、待补传、序号、周期、当前告警数） |
+| 控制 | LED 开/关、蜂鸣器、上报周期 1/5/10/30/60 秒 |
+| 事件 | 告警横幅、阈值规则编辑与保存、历史事件表 |
+
+<p>
+<img src="docs/screenshots/qt-q_p1.png" width="49%">
+<img src="docs/screenshots/qt-q_p3.png" width="49%">
+</p>
+<p>
+<img src="docs/screenshots/qt-q_light_home.png" width="49%">
+<img src="docs/screenshots/dashboard-dark.jpg" width="49%">
+</p>
+
+## 4. 先看三条结论
+
+1. **无屏开发完全可行**：烧录 Linux 镜像后不接屏，用 **SSH（网口）+ 调试串口（USB-TTL，1500000 8N1）** 登录；绿灯常亮 + 蓝灯闪烁 = 系统正常；桌面用 **x11vnc** 投到电脑上。
+2. **板内编译就够**：`apt install build-essential python3` + `qmake && make`，**不需要交叉编译、不需要编 SDK**。只有要改 U-Boot / 内核 / 设备树 / 根文件系统出镜像时才需要 SDK（Ubuntu 22.04 主机，16GB+ 内存、500GB 硬盘）。
+3. **固件改动最小化**：STM32 侧只改 `app_secrets.h` 四个宏，数据走 ESP8266 → 板内 mosquitto，固件业务代码零改动。
+
+## 5. 快速开始
+
+### 5.1 资料与烧录
+
+1. 按 [docs/资料下载链接.md](docs/资料下载链接.md) 下载 `DriverAssitant`、`RKDevTool` 和 K1 MINI 镜像（读云盘里的 `使用说明（必读）.txt`）。
+2. 装 DriverAssitant → 开 RKDevTool → 板子进 **LOADER 模式**（`adb reboot loader`，或断电长按 RECOVERY + 上电）→ Upgrade Firmware 选 `.img` → Upgrade → 等重启（绿常亮 + 蓝闪烁）。
+
+### 5.2 登录与开发环境
+
+- 网线接路由器，`ssh kickpi@<IP>`（Ubuntu，密码同名；root/root 亦可）
+- 保底通道：USB-TTL 接 40Pin **Pin35/37/39**（交叉 TX/RX、GND 共地、VCC 不接），串口 **1500000**
+- 板内：`sudo apt update && sudo apt install -y build-essential git python3 python3-pip qtbase5-dev libqt5charts5-dev`
+
+### 5.3 网关部署（板内）
+
+```bash
+# 从 Windows 推送
+scp -r gateway/* kickpi@192.168.1.205:/home/kickpi/iot-gateway/
+
+# 板内装依赖并注册服务
+ssh kickpi@192.168.1.205
+cd ~/iot-gateway
+python3 -m venv .venv && .venv/bin/pip install fastapi uvicorn paho-mqtt
+sudo cp iot-gateway.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now iot-gateway
+```
+
+打开 `http://192.168.1.205:8000` 即为 Web 界面。
+
+### 5.4 Qt 显示端（板内编译运行）
+
+```bash
+ssh kickpi@192.168.1.205
+cd ~/qt-gateway
+qmake && make -j4
+nohup ./qt-gateway > /tmp/qt.log 2>&1 &     # 需要 X 桌面，VNC 连 192.168.1.205:5900
+```
+
+Qt 只做显示端，业务逻辑全在 Python 网关，避免两套实现漂移。
+
+### 5.5 接入 STM32
+
+最终采用的方案（**不是串口**）：改 STM32 工程 `app_secrets.h` 四个宏指向板子 mosquitto，
+数据经 ESP8266 上行到 `edge/property`；板内同时设 `MQTT_SOURCE_ENABLED=true`、`SIM_ENABLED=false`。
+
+```c
+#define MQTT_BROKER_HOST "192.168.1.205"
+#define MQTT_BROKER_PORT 1883
+#define BEMFA_UID        "stm32-edgegw"
+#define BEMFA_TOPIC      "edge/property"
+```
+
+串口方案（STM32 USART6 ↔ K1 MINI UART3：PC6→Pin10、PC7←Pin8、GND↔GND）作为备选保留在
+[docs/物联网终端-移植方案.md](docs/物联网终端-移植方案.md) 第 3 节。
+
+## 6. 关键技术点
+
+| 问题 | 做法 | 为什么这样做 |
+|---|---|---|
+| 断网丢数据 | 入库即持久化，`fwd=0` 当队列；恢复后按 rowid 补发，QoS1 确认成功才置 1 | 用数据库当队列，掉电也不丢；逐条确认避免"发出去就当成功" |
+| 告警抖动 | 阈值 + `hold_s` 持续满足才触发，恢复也记事件 | 现场传感器毛刺多，防抖比单点阈值实用 |
+| 双端界面 | Web 单文件（零依赖、零 CDN）+ Qt 桌面端 | Web 方便远程看；Qt 是嵌入式岗位的真实交付形态 |
+| Y 轴刻度难看 | 量程选 `1/2/5×10ⁿ` 步长后对齐上下界，小数位跟随步长 | 固定小数位会在小量程下出现 6.22/6.16/6.10 这类碎刻度 |
+| 窗口被截断 | 排查发现是头部按钮行把窗口**最小宽度**撑到 1181px，而非 `resize` 写死 | Qt 最大化不会小于 minimumSize，改布局才有效 |
+| 告警横幅不变色 | `QLabel#banner` 红色写在全局样式表，`setStyleSheet("")` 会回退到红色 | 改为全局绿色 + 告警时显式覆盖 |
+
+更多踩坑记录（掉电事故、AlarmEngine 死锁、`pkill -f` 杀掉 ssh 会话、QtCharts 命名空间等）
+见 [docs/开发日志.md](docs/开发日志.md)。
+
+## 7. 目录结构
 
 ```text
 d:\RK3568\
 ├─ README.md                     ← 本文件（入口）
 ├─ docs\
 │  ├─ 开发日志.md                 ← 环境基线 + 时间线 + 事故复盘（先读这个）
-│  ├─ K1MINI-开发指南.md          ← 主指南
-│  ├─ 物联网终端-移植方案.md       ← STM32 工程结合方案（含 8.5 已实现网关）
+│  ├─ K1MINI-开发指南.md          ← 主指南：烧录、串口、VNC、网络、外设
+│  ├─ 物联网终端-移植方案.md       ← 与 STM32 工程结合的方案（含已实现网关说明）
 │  ├─ 环境安装清单.md              ← 装什么、什么时候装
 │  ├─ 资料下载链接.md              ← 网盘/在线链接汇总
+│  ├─ screenshots\               ← 网页与 Qt 界面截图
 │  └─ wiki\                      ← 官方 Wiki 离线副本（50 篇 + 图片）
-│     ├─ overview\
-│     ├─ Products\
-│     └─ assets\                 ← 离线图片（引脚图、电压图、接线图等）
 ├─ gateway\                      ← 板内网关源码（部署到 /home/kickpi/iot-gateway）
-│  ├─ config.py                  ← 数据源/MQTT/端口全部可配
+│  ├─ config.py                  ← 数据源/MQTT/端口/告警全部可配
 │  ├─ run.py
-│  ├─ app\                       ← models / bus / store / mqtt_link / sources / main
-│  ├─ web\index.html             ← 复用 STM32 工程 tools/web 的仪表盘
-│  └─ iot-gateway.service        ← systemd 单元
-└─ tools\
-   ├─ fetch_wiki.py              ← 重新抓取/更新离线文档
-   ├─ board-setup\               ← 板内环境初始化脚本（解除 apt hold + 装开发包）
-   ├─ RKDevTool_v3.30_for_window\ ← 烧录工具
-   ├─ DriverAssitant_v5.13\      ← 瑞芯微 USB 驱动
-   └─ vncviewer64-1.16.2.exe     ← TigerVNC 客户端
+│  ├─ app\                       ← main / store / forwarder / alarm / mqtt_link / logs / bus / models
+│  ├─ web\index.html             ← Web 前端（单文件，Canvas 手绘图表）
+│  ├─ iot-gateway.service        ← 网关 systemd 单元
+│  └─ cloud-broker.conf          ← 模拟云端 broker（1884）
+├─ qt-gateway\                   ← Qt 5.15 显示端（板内 qmake && make）
+│  ├─ apiclient.h/.cpp           ← HTTP 历史 + WebSocket 实时 + 断线重连 + 控制下发
+│  ├─ chartcard.h/.cpp           ← 单指标卡片：当前值 + QLineSeries + 整齐刻度
+│  ├─ mainwindow.h/.cpp          ← 左侧导航 + 四页 + 深/浅主题
+│  └─ qtgateway.pro
+└─ tools\                        ← 烧录工具、VNC 客户端、文档抓取脚本（不入 git）
 ```
+
+## 8. 文档导航
+
+| 文档 | 内容 |
+|---|---|
+| [docs/开发日志.md](docs/开发日志.md) | 环境基线、按时间记录的关键步骤与验证结果、事故复盘（如掉电短路）、已知问题、待办 |
+| [docs/K1MINI-开发指南.md](docs/K1MINI-开发指南.md) | 板卡参数、按键/LED、40Pin 引脚与电平、烧录步骤、无屏登录、工具选型、接屏幕、常见坑 |
+| [docs/物联网终端-移植方案.md](docs/物联网终端-移植方案.md) | 与 STM32 结合的实施方案、接线、JSON 协议、两侧改动、分阶段验收 |
+| [docs/环境安装清单.md](docs/环境安装清单.md) | PC 工具、板内开发包、编译链、Qt 三条路线、后续安防/车载项目要加的包 |
+| [docs/资料下载链接.md](docs/资料下载链接.md) | 镜像、SDK、原理图、数据手册、DriverAssitant/RKDevTool/SDDiskTool 等链接 |
+| [docs/wiki/](docs/wiki/) | 50 篇官方 Wiki 离线副本：镜像安装、SDK 编译、GPIO/UART/I2C/SPI/CAN/PWM/ADC/RTC/DTS/LCD、VNC、Docker、Qt、看门狗、NPU 等 |
+
+## 9. 已知限制
+
+- WiFi 固件缺失（`SWT6621S_NV_SDIO.bin` 加载失败），当前走网线
+- Qt 端尚未接实体屏（现通过 x11vnc 远程查看），EGLFS 全屏待接屏后验证
+- 云端 broker 是同机 1884 端口的模拟服务，非真实公有云
+- 传感器未做工业级标定，数据用于功能验证

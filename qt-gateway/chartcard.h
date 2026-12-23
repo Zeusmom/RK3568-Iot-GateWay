@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QColor>
 #include <QWidget>
 #include <functional>
 
@@ -31,6 +32,8 @@ public:
 
     void append(const Sample &s);
     void setWindowMinutes(int minutes);
+    void setPrecision(int decimals);      // -1 = 按量程自适应，0~3 = 固定小数位
+    void applyTheme(bool dark);           // 切换深/浅配色（坐标轴、网格、曲线）
     void clear();
     QString title() const { return m_title; }
     int count() const;
@@ -41,9 +44,13 @@ private:
     QString m_title;
     QString m_unit;
     int m_decimals;
+    int m_precision = -1;
     int m_windowMin = 30;
+    bool m_dark = true;
+    QColor m_color;
     Getter m_get;
 
+    QLabel *m_name = nullptr;
     QLabel *m_value = nullptr;
     QChart *m_chart = nullptr;
     QChartView *m_view = nullptr;

@@ -1,44 +1,305 @@
 #include "mainwindow.h"
 
+#include <QCheckBox>
+#include <QColor>
 #include <QDateTime>
+#include <QDoubleSpinBox>
+#include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QHeaderView>
+#include <QJsonArray>
 #include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QPushButton>
+#include <QSpinBox>
+#include <QStackedWidget>
 #include <QStyle>
+#include <QTableWidget>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include "apiclient.h"
 #include "chartcard.h"
 
 namespace {
+
 const char *kBaseUrl = "http://127.0.0.1:8000";
 
-const QString kStyle = QStringLiteral(
-    "QMainWindow, QWidget#central { background:#070c16; }"
-    "QPushButton { background:#121d31; color:#e6eefc; border:1px solid #1d2a44;"
-    "  border-radius:8px; padding:6px 13px; font-size:13px; }"
-    "QPushButton:hover { border-color:#22d3ee; color:#22d3ee; }"
-    "QPushButton[active=\"true\"] { border-color:#22d3ee; color:#22d3ee; }"
-    "QLabel#title { color:#e6eefc; font-size:17px; font-weight:600; }"
-    "QLabel#sub { color:#7d8ba6; font-size:11px; }"
-    "QLabel#status { color:#7d8ba6; font-size:12px; }"
-    "QFrame#card { background:#0e1626; border:1px solid #1d2a44; border-radius:12px; }");
+// 深/浅两套配色，占位符在 styleSheetFor() 里替换
+struct Pal {
+    const char *bg;
+    const char *side;
+    const char *panel;
+    const char *panel2;
+    const char *line;
+    const char *text;
+    const char *muted;
+    const char *dim;
+    const char *accent;
+    const char *ok;
+    const char *bad;
+    const char *tableText;
+    const char *sel;
+};
+
+const Pal kDark = {"#070c16", "#0b1322", "#0e1626", "#121d31", "#1d2a44", "#e6eefc",
+                   "#7d8ba6", "#9fb0c9", "#22d3ee", "#34d399", "#f87171", "#dbe6f7",
+                   "#132238"};
+const Pal kLight = {"#eef2f8", "#ffffff", "#ffffff", "#f6f9fd", "#dde5f0", "#12203a",
+                    "#6b7c96", "#4a5a72", "#0891b2", "#10b981", "#dc2626", "#1f2f4a",
+                    "#e3f4fa"};
+
+// 有告警时的横幅样式（覆盖全局绿色）
+const char *kBannerAlarm =
+    "color:#f87171; background:rgba(248,113,113,0.12);"
+    "border:1px solid rgba(248,113,113,0.45); border-radius:10px; padding:8px 12px; font-size:13px;";
+
+QString styleSheetFor(bool dark)
+{
+    const Pal &p = dark ? kDark : kLight;
+    QString css = QStringLiteral(
+        "QMainWindow, QWidget#root { background:@bg; }"
+        "QWidget#side { background:@side; border-right:1px solid @line; }"
+        "QListWidget#nav { background:transparent; border:none; outline:none; color:@dim;"
+        "  font-size:14px; }"
+        "QListWidget#nav::item { padding:11px 16px; border-radius:8px; margin:3px 8px; }"
+        "QListWidget#nav::item:selected { background:@sel; color:@accent; }"
+        "QListWidget#nav::item:hover { color:@text; }"
+        "QPushButton { background:@panel2; color:@text; border:1px solid @line;"
+        "  border-radius:8px; padding:6px 14px; font-size:13px; }"
+        "QPushButton:hover { border-color:@accent; color:@accent; }"
+        "QPushButton[active=\"true\"] { border-color:@accent; color:@accent; }"
+        "QLabel#title { color:@text; font-size:17px; font-weight:600; }"
+        "QLabel#sub { color:@muted; font-size:11px; }"
+        "QLabel#navSub { color:@muted; font-size:11px; padding-left:10px; }"
+        "QLabel#muted { color:@muted; font-size:12px; }"
+        "QLabel#dim { color:@dim; font-size:12px; }"
+        "QLabel#logo { color:@accent; font-size:16px; font-weight:700; padding-left:10px; }"
+        "QLabel#h2 { color:@dim; font-size:13px; }"
+        "QLabel#segName { color:@text; font-size:13px; }"
+        "QLabel#ruleName { color:@tableText; font-size:12px; }"
+        "QLabel#value { color:@text; font-size:20px; font-weight:600; }"
+        "QLabel#dot { font-size:14px; }"
+        "QLabel#dot[up=\"true\"] { color:@ok; }"
+        "QLabel#dot[up=\"false\"] { color:@bad; }"
+        "QFrame#panel { background:@panel; border:1px solid @line; border-radius:12px; }"
+        "QFrame#seg { background:@panel2; border:1px solid @line; border-radius:10px; }"
+        "QTableWidget { background:@panel; color:@tableText; border:1px solid @line;"
+        "  border-radius:10px; gridline-color:@line; font-size:12px; }"
+        "QHeaderView::section { background:@panel2; color:@muted; border:none;"
+        "  border-bottom:1px solid @line; padding:6px; font-size:12px; }"
+        "QLineEdit, QSpinBox { background:@panel2; color:@text; border:1px solid @line;"
+        "  border-radius:6px; padding:4px 7px; font-size:12px; }"
+        "QCheckBox { color:@dim; font-size:12px; }"
+        "QLabel#banner { color:@ok; background:@bannerBg;"
+        "  border:1px solid @bannerLine; border-radius:10px; padding:8px 12px; font-size:13px; }");
+    css.replace(QLatin1String("@bannerBg"),
+                dark ? QStringLiteral("rgba(52,211,153,0.10)") : QStringLiteral("rgba(16,185,129,0.10)"));
+    css.replace(QLatin1String("@bannerLine"),
+                dark ? QStringLiteral("rgba(52,211,153,0.38)") : QStringLiteral("rgba(16,185,129,0.40)"));
+    css.replace(QLatin1String("@bg"), QLatin1String(p.bg));
+    css.replace(QLatin1String("@side"), QLatin1String(p.side));
+    css.replace(QLatin1String("@panel2"), QLatin1String(p.panel2));
+    css.replace(QLatin1String("@panel"), QLatin1String(p.panel));
+    css.replace(QLatin1String("@line"), QLatin1String(p.line));
+    css.replace(QLatin1String("@text"), QLatin1String(p.text));
+    css.replace(QLatin1String("@muted"), QLatin1String(p.muted));
+    css.replace(QLatin1String("@dim"), QLatin1String(p.dim));
+    css.replace(QLatin1String("@accent"), QLatin1String(p.accent));
+    css.replace(QLatin1String("@ok"), QLatin1String(p.ok));
+    css.replace(QLatin1String("@bad"), QLatin1String(p.bad));
+    css.replace(QLatin1String("@tableText"), QLatin1String(p.tableText));
+    css.replace(QLatin1String("@sel"), QLatin1String(p.sel));
+    return css;
+}
+
+QString fmt(const QJsonValue &v, int dec = 1)
+{
+    if (v.isNull() || v.isUndefined())
+        return QStringLiteral("--");
+    return QString::number(v.toDouble(), 'f', dec);
+}
+
+QLabel *makeDot(QWidget *parent)
+{
+    auto *dot = new QLabel(QStringLiteral("●"), parent);
+    dot->setObjectName(QStringLiteral("dot"));
+    dot->setProperty("up", false);
+    return dot;
+}
+
+void setDot(QLabel *dot, bool up)
+{
+    if (!dot)
+        return;
+    dot->setProperty("up", up);
+    dot->style()->unpolish(dot);
+    dot->style()->polish(dot);
+}
+
 }  // namespace
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 {
     setWindowTitle(QStringLiteral("STM32 + ARM Linux 异构数据采集与监控终端（Qt）"));
-    setStyleSheet(kStyle);
-    resize(1200, 760);
+    setStyleSheet(styleSheetFor(m_dark));
+    resize(1000, 700);  // 兜底尺寸；实际以 showMaximized 为主（板内屏 1024×768）
 
-    auto *central = new QWidget(this);
-    central->setObjectName(QStringLiteral("central"));
-    auto *root = new QVBoxLayout(central);
-    root->setContentsMargins(16, 12, 16, 12);
-    root->setSpacing(10);
+    auto *root = new QWidget(this);
+    root->setObjectName(QStringLiteral("root"));
+    auto *lay = new QHBoxLayout(root);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(0);
 
-    root->addWidget(buildHeader());
+    lay->addWidget(buildSidebar());
+
+    m_stack = new QStackedWidget(root);
+    m_stack->addWidget(buildHomePage());
+    m_stack->addWidget(buildStatusPage());
+    m_stack->addWidget(buildControlPage());
+    m_stack->addWidget(buildEventPage());
+    lay->addWidget(m_stack, 1);
+
+    setCentralWidget(root);
+
+    m_api = new ApiClient(this);
+    connect(m_api, &ApiClient::historyReady, this, &MainWindow::onHistory);
+    connect(m_api, &ApiClient::sampleReady, this, &MainWindow::onSample);
+    connect(m_api, &ApiClient::connectedChanged, this, &MainWindow::onConnected);
+    connect(m_api, &ApiClient::notice, this, &MainWindow::onNotice);
+    connect(m_api, &ApiClient::statusReady, this, &MainWindow::onStatus);
+    connect(m_api, &ApiClient::alarmReady, this, &MainWindow::onAlarm);
+    connect(m_api, &ApiClient::eventsReady, this, &MainWindow::onEvents);
+
+    m_api->start(QLatin1String(kBaseUrl));
+    m_api->requestHistory(m_windowMin);
+
+    // 链路状态、告警数每 2 秒刷新一次
+    auto *poll = new QTimer(this);
+    poll->setInterval(2000);
+    connect(poll, &QTimer::timeout, m_api, &ApiClient::requestStatus);
+    poll->start();
+    m_api->requestStatus();
+}
+
+// ---------------------------------------------------------------- 侧边导航
+QWidget *MainWindow::buildSidebar()
+{
+    auto *side = new QWidget(this);
+    side->setObjectName(QStringLiteral("side"));
+    side->setFixedWidth(168);
+
+    auto *lay = new QVBoxLayout(side);
+    lay->setContentsMargins(8, 14, 8, 12);
+    lay->setSpacing(8);
+
+    auto *logo = new QLabel(QStringLiteral("K1 网关"), side);
+    logo->setObjectName(QStringLiteral("logo"));
+    lay->addWidget(logo);
+
+    auto *sub = new QLabel(QStringLiteral("STM32 + ARM Linux"), side);
+    sub->setObjectName(QStringLiteral("navSub"));
+    lay->addWidget(sub);
+
+    m_nav = new QListWidget(side);
+    m_nav->setObjectName(QStringLiteral("nav"));
+    m_nav->addItem(QStringLiteral("主页"));
+    m_nav->addItem(QStringLiteral("状态"));
+    m_nav->addItem(QStringLiteral("控制"));
+    m_nav->addItem(QStringLiteral("事件"));
+    m_nav->setCurrentRow(0);
+    lay->addWidget(m_nav, 1);
+    connect(m_nav, &QListWidget::currentRowChanged, this, &MainWindow::onNavChanged);
+
+    m_themeBtn = new QPushButton(m_dark ? QStringLiteral("切换到浅色")
+                                        : QStringLiteral("切换到深色"),
+                                 side);
+    connect(m_themeBtn, &QPushButton::clicked, this, &MainWindow::toggleTheme);
+    lay->addWidget(m_themeBtn);
+
+    m_hint = new QLabel(QStringLiteral("连接中…"), side);
+    m_hint->setObjectName(QStringLiteral("navSub"));
+    m_hint->setWordWrap(true);
+    lay->addWidget(m_hint);
+
+    return side;
+}
+
+void MainWindow::onNavChanged(int index)
+{
+    m_stack->setCurrentIndex(index);
+    if (index == 1 || index == 2)
+        m_api->requestStatus();
+    if (index == 3) {
+        m_api->requestAlarm();
+        m_api->requestEvents(100);
+    }
+}
+
+void MainWindow::refreshNavBadge(int activeAlarms)
+{
+    m_nav->item(3)->setText(activeAlarms > 0
+                                ? QStringLiteral("事件  (%1)").arg(activeAlarms)
+                                : QStringLiteral("事件"));
+}
+
+// ---------------------------------------------------------------- 主页
+QWidget *MainWindow::buildHomePage()
+{
+    auto *page = new QWidget(this);
+    auto *lay = new QVBoxLayout(page);
+    lay->setContentsMargins(16, 14, 16, 12);
+    lay->setSpacing(10);
+
+    auto *head = new QVBoxLayout;
+    head->setSpacing(6);
+    auto *texts = new QVBoxLayout;
+    texts->setSpacing(1);
+    auto *title = new QLabel(QStringLiteral("实时数据监控"), page);
+    title->setObjectName(QStringLiteral("title"));
+    auto *sub = new QLabel(QStringLiteral("STM32F407 · ESP8266 · RK3568 边缘网关 · MQTT"), page);
+    sub->setObjectName(QStringLiteral("sub"));
+    texts->addWidget(title);
+    texts->addWidget(sub);
+    head->addLayout(texts);
+
+    // 工具行单独一行，避免把窗口最小宽度撑到屏幕之外
+    auto *toolRow = new QHBoxLayout;
+    toolRow->setSpacing(6);
+    auto *winLabel = new QLabel(QStringLiteral("时间窗"), page);
+    winLabel->setObjectName(QStringLiteral("h2"));
+    toolRow->addWidget(winLabel);
+    const int wins[] = {5, 30, 120};
+    const char *winNames[] = {"5 分钟", "30 分钟", "2 小时"};
+    for (int i = 0; i < 3; ++i) {
+        auto *btn = new QPushButton(QString::fromUtf8(winNames[i]), page);
+        const int minutes = wins[i];
+        btn->setProperty("active", minutes == m_windowMin);
+        connect(btn, &QPushButton::clicked, this, [this, minutes]() { setWindowMinutes(minutes); });
+        toolRow->addWidget(btn);
+        m_winButtons.append(btn);
+    }
+
+    toolRow->addSpacing(12);
+    auto *precLabel = new QLabel(QStringLiteral("Y 轴精度"), page);
+    precLabel->setObjectName(QStringLiteral("h2"));
+    toolRow->addWidget(precLabel);
+    const int precs[] = {-1, 0, 1, 2, 3};
+    const char *precNames[] = {"自动", "0", "1", "2", "3"};
+    for (int i = 0; i < 5; ++i) {
+        auto *btn = new QPushButton(QString::fromUtf8(precNames[i]), page);
+        const int p = precs[i];
+        btn->setProperty("active", p == m_precision);
+        connect(btn, &QPushButton::clicked, this, [this, p]() { setPrecision(p); });
+        btn->setFixedWidth(44);
+        toolRow->addWidget(btn);
+        m_precButtons.append(btn);
+    }
+    toolRow->addStretch(1);
+    head->addLayout(toolRow);
+    lay->addLayout(head);
 
     auto *grid = new QGridLayout;
     grid->setSpacing(10);
@@ -63,81 +324,330 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     for (const Def &d : defs) {
         auto *card = new ChartCard(QString::fromUtf8(d.title), QString::fromUtf8(d.unit), d.dec,
                                    QColor(QLatin1String(d.color)),
-                                   [d](const Sample &s) { return s.*(d.field); }, central);
-        card->setObjectName(QStringLiteral("card"));
+                                   [d](const Sample &s) { return s.*(d.field); }, page);
+        card->applyTheme(m_dark);
         grid->addWidget(card, row, col);
         m_cards.append(card);
         if (++col == 3) { col = 0; ++row; }
     }
-    root->addLayout(grid, 1);
+    lay->addLayout(grid, 1);
 
-    setCentralWidget(central);
-
-    m_api = new ApiClient(this);
-    connect(m_api, &ApiClient::historyReady, this, &MainWindow::onHistory);
-    connect(m_api, &ApiClient::sampleReady, this, &MainWindow::onSample);
-    connect(m_api, &ApiClient::connectedChanged, this, &MainWindow::onConnected);
-    connect(m_api, &ApiClient::notice, this, &MainWindow::onNotice);
-    m_api->start(QLatin1String(kBaseUrl));
-    m_api->requestHistory(m_windowMin);
-}
-
-QWidget *MainWindow::buildHeader()
-{
-    auto *bar = new QWidget(this);
-    auto *lay = new QHBoxLayout(bar);
-    lay->setContentsMargins(0, 0, 0, 0);
-    lay->setSpacing(10);
-
-    auto *texts = new QVBoxLayout;
-    texts->setSpacing(1);
-    auto *title = new QLabel(QStringLiteral("STM32 + ARM Linux 异构数据采集与监控终端"), bar);
-    title->setObjectName(QStringLiteral("title"));
-    auto *sub = new QLabel(QStringLiteral("STM32F407 采集 · ESP8266 上行 · RK3568 边缘网关 · Qt 显示端"),
-                           bar);
-    sub->setObjectName(QStringLiteral("sub"));
-    texts->addWidget(title);
-    texts->addWidget(sub);
-    lay->addLayout(texts);
-    lay->addStretch(1);
-
-    auto *winLabel = new QLabel(QStringLiteral("时间窗"), bar);
-    winLabel->setObjectName(QStringLiteral("sub"));
-    lay->addWidget(winLabel);
-
-    const int wins[] = {5, 30, 120};
-    const char *names[] = {"5 分钟", "30 分钟", "2 小时"};
-    for (int i = 0; i < 3; ++i) {
-        auto *btn = new QPushButton(QString::fromUtf8(names[i]), bar);
-        const int minutes = wins[i];
-        btn->setProperty("active", minutes == m_windowMin);
-        connect(btn, &QPushButton::clicked, this, [this, minutes]() { setWindowMinutes(minutes); });
-        lay->addWidget(btn);
-        m_winButtons.append(btn);
-    }
-
-    m_status = new QLabel(QStringLiteral("连接中…"), bar);
-    m_status->setObjectName(QStringLiteral("status"));
-    lay->addWidget(m_status);
-
-    return bar;
+    return page;
 }
 
 void MainWindow::setWindowMinutes(int minutes)
 {
     m_windowMin = minutes;
-    for (QPushButton *b : m_winButtons) {
-        const bool active = b->text().startsWith(QString::number(minutes)) ||
-                            (minutes == 120 && b->text().startsWith(QStringLiteral("2")));
-        b->setProperty("active", active);
-        b->style()->unpolish(b);
-        b->style()->polish(b);
+    for (int i = 0; i < m_winButtons.size(); ++i) {
+        const int v = (i == 0) ? 5 : (i == 1 ? 30 : 120);
+        m_winButtons[i]->setProperty("active", v == minutes);
+        m_winButtons[i]->style()->unpolish(m_winButtons[i]);
+        m_winButtons[i]->style()->polish(m_winButtons[i]);
     }
     for (ChartCard *c : m_cards)
         c->setWindowMinutes(minutes);
     m_api->requestHistory(minutes);
 }
 
+void MainWindow::setPrecision(int decimals)
+{
+    m_precision = decimals;
+    for (int i = 0; i < m_precButtons.size(); ++i) {
+        const int v = (i == 0) ? -1 : (i - 1);
+        m_precButtons[i]->setProperty("active", v == decimals);
+        m_precButtons[i]->style()->unpolish(m_precButtons[i]);
+        m_precButtons[i]->style()->polish(m_precButtons[i]);
+    }
+    for (ChartCard *c : m_cards)
+        c->setPrecision(decimals);
+}
+
+// ---------------------------------------------------------------- 主题切换
+void MainWindow::toggleTheme()
+{
+    m_dark = !m_dark;
+    applyTheme();
+}
+
+void MainWindow::applyTheme()
+{
+    setStyleSheet(styleSheetFor(m_dark));
+    if (m_themeBtn)
+        m_themeBtn->setText(m_dark ? QStringLiteral("切换到浅色") : QStringLiteral("切换到深色"));
+
+    for (ChartCard *c : m_cards)
+        c->applyTheme(m_dark);
+
+    // 小节圆点用动态属性 up 控制颜色，重新 polish 让属性选择器生效
+    for (const SegRow &s : m_segs) {
+        if (s.dot) {
+            s.dot->style()->unpolish(s.dot);
+            s.dot->style()->polish(s.dot);
+        }
+    }
+    // 横轴刻度文字跟着换色后需要重绘
+    update();
+}
+
+// ---------------------------------------------------------------- 状态页
+QWidget *MainWindow::buildStatusPage()
+{
+    auto *page = new QWidget(this);
+    auto *lay = new QVBoxLayout(page);
+    lay->setContentsMargins(16, 14, 16, 12);
+    lay->setSpacing(10);
+
+    auto *title = new QLabel(QStringLiteral("链路状态"), page);
+    title->setObjectName(QStringLiteral("title"));
+    lay->addWidget(title);
+    auto *sub = new QLabel(QStringLiteral("逐段判断：采集端 → WiFi → 网关 → MQTT → 云端补传 → 显示端"), page);
+    sub->setObjectName(QStringLiteral("sub"));
+    lay->addWidget(sub);
+
+    const char *names[] = {"STM32 采集", "ESP8266 / WiFi", "K1 MINI 网关", "MQTT Broker",
+                           "云端补传", "浏览器 / Qt 显示端"};
+    for (const char *n : names) {
+        auto *frame = new QFrame(page);
+        frame->setObjectName(QStringLiteral("seg"));
+        auto *row = new QHBoxLayout(frame);
+        row->setContentsMargins(12, 9, 12, 9);
+        SegRow sr;
+        sr.dot = makeDot(frame);
+        auto *name = new QLabel(QString::fromUtf8(n), frame);
+        name->setObjectName(QStringLiteral("segName"));
+        name->setFixedWidth(150);
+        sr.detail = new QLabel(QStringLiteral("--"), frame);
+        sr.detail->setObjectName(QStringLiteral("sub"));
+        row->addWidget(sr.dot);
+        row->addWidget(name);
+        row->addWidget(sr.detail, 1);
+        lay->addWidget(frame);
+        m_segs.append(sr);
+    }
+
+    auto *panel = new QFrame(page);
+    panel->setObjectName(QStringLiteral("panel"));
+    auto *pl = new QVBoxLayout(panel);
+    pl->setContentsMargins(14, 12, 14, 12);
+    m_summary = new QLabel(QStringLiteral("--"), panel);
+    m_summary->setObjectName(QStringLiteral("muted"));
+    m_summary->setWordWrap(true);
+    pl->addWidget(m_summary);
+    lay->addWidget(panel);
+    lay->addStretch(1);
+
+    return page;
+}
+
+// ---------------------------------------------------------------- 控制页
+QWidget *MainWindow::buildControlPage()
+{
+    auto *page = new QWidget(this);
+    auto *lay = new QVBoxLayout(page);
+    lay->setContentsMargins(16, 14, 16, 12);
+    lay->setSpacing(12);
+
+    auto *title = new QLabel(QStringLiteral("远程控制"), page);
+    title->setObjectName(QStringLiteral("title"));
+    lay->addWidget(title);
+    auto *sub = new QLabel(QStringLiteral("命令经 MQTT 下行到 STM32（主题与固件 app_cloud.c 一致）"), page);
+    sub->setObjectName(QStringLiteral("sub"));
+    lay->addWidget(sub);
+
+    auto *panel = new QFrame(page);
+    panel->setObjectName(QStringLiteral("panel"));
+    auto *pl = new QVBoxLayout(panel);
+    pl->setContentsMargins(16, 14, 16, 14);
+    pl->setSpacing(10);
+
+    auto addRow = [&](const QString &name, const QVector<QPair<QString, int>> &cmds) {
+        auto *row = new QHBoxLayout;
+        auto *label = new QLabel(name, panel);
+        label->setObjectName(QStringLiteral("dim"));
+        label->setFixedWidth(110);
+        row->addWidget(label);
+        for (const auto &c : cmds) {
+            auto *btn = new QPushButton(c.first, panel);
+            const QString cmd = (name == QStringLiteral("上报周期")) ? QStringLiteral("interval")
+                                                                   : (name == QStringLiteral("蜂鸣器")
+                                                                          ? QStringLiteral("beep")
+                                                                          : QStringLiteral("led"));
+            const int val = c.second;
+            connect(btn, &QPushButton::clicked, this,
+                    [this, cmd, val]() { m_api->sendControl(cmd, val); });
+            row->addWidget(btn);
+        }
+        row->addStretch(1);
+        pl->addLayout(row);
+    };
+
+    addRow(QStringLiteral("LED"), {{QStringLiteral("开"), 1}, {QStringLiteral("关"), 0}});
+    addRow(QStringLiteral("蜂鸣器"), {{QStringLiteral("响一声"), 1}});
+    addRow(QStringLiteral("上报周期"), {{QStringLiteral("1s"), 1},
+                                        {QStringLiteral("5s"), 5},
+                                        {QStringLiteral("10s"), 10},
+                                        {QStringLiteral("30s"), 30},
+                                        {QStringLiteral("60s"), 60}});
+
+    pl->addSpacing(6);
+    m_ctrlState = new QLabel(QStringLiteral("当前状态：--"), panel);
+    m_ctrlState->setObjectName(QStringLiteral("muted"));
+    pl->addWidget(m_ctrlState);
+
+    lay->addWidget(panel);
+    lay->addStretch(1);
+    return page;
+}
+
+// ---------------------------------------------------------------- 事件页
+QWidget *MainWindow::buildEventPage()
+{
+    auto *page = new QWidget(this);
+    auto *lay = new QVBoxLayout(page);
+    lay->setContentsMargins(16, 14, 16, 12);
+    lay->setSpacing(10);
+
+    auto *title = new QLabel(QStringLiteral("告警与事件"), page);
+    title->setObjectName(QStringLiteral("title"));
+    lay->addWidget(title);
+
+    m_banner = new QLabel(QStringLiteral("✓ 当前无告警，链路运行正常"), page);
+    m_banner->setObjectName(QStringLiteral("banner"));
+    lay->addWidget(m_banner);
+
+    // 规则编辑区
+    auto *rulePanel = new QFrame(page);
+    rulePanel->setObjectName(QStringLiteral("panel"));
+    m_ruleBox = new QVBoxLayout(rulePanel);
+    m_ruleBox->setContentsMargins(14, 12, 14, 12);
+    m_ruleBox->setSpacing(8);
+
+    auto *holdRow = new QHBoxLayout;
+    auto *holdLabel = new QLabel(QStringLiteral("条件持续"), rulePanel);
+    holdLabel->setObjectName(QStringLiteral("dim"));
+    m_hold = new QSpinBox(rulePanel);
+    m_hold->setRange(0, 600);
+    m_hold->setValue(5);
+    auto *holdUnit = new QLabel(QStringLiteral("秒才触发（防抖）"), rulePanel);
+    holdUnit->setObjectName(QStringLiteral("muted"));
+    auto *save = new QPushButton(QStringLiteral("保存规则"), rulePanel);
+    connect(save, &QPushButton::clicked, this, &MainWindow::saveRules);
+    holdRow->addWidget(holdLabel);
+    holdRow->addWidget(m_hold);
+    holdRow->addWidget(holdUnit);
+    holdRow->addStretch(1);
+    holdRow->addWidget(save);
+    m_ruleBox->addLayout(holdRow);
+
+    lay->addWidget(rulePanel);
+
+    m_evTotal = new QLabel(QStringLiteral("历史事件"), page);
+    m_evTotal->setObjectName(QStringLiteral("h2"));
+    lay->addWidget(m_evTotal);
+
+    m_evTable = new QTableWidget(0, 5, page);
+    m_evTable->setHorizontalHeaderLabels({QStringLiteral("时间"), QStringLiteral("规则"),
+                                          QStringLiteral("状态"), QStringLiteral("数值"),
+                                          QStringLiteral("说明")});
+    m_evTable->verticalHeader()->setVisible(false);
+    m_evTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_evTable->horizontalHeader()->setStretchLastSection(true);
+    m_evTable->setColumnWidth(0, 150);
+    m_evTable->setColumnWidth(1, 90);
+    m_evTable->setColumnWidth(2, 60);
+    m_evTable->setColumnWidth(3, 70);
+    lay->addWidget(m_evTable, 1);
+
+    return page;
+}
+
+void MainWindow::rebuildRuleEditor(const QJsonObject &alarm)
+{
+    const QJsonArray rules = alarm.value(QLatin1String("rules")).toArray();
+    if (rules.isEmpty())
+        return;
+
+    // 规则数量没变就不重建，避免定时刷新把用户正在输入的值冲掉
+    if (m_ruleEdits.size() == rules.size())
+        return;
+
+    for (RuleEdit &e : m_ruleEdits) {
+        e.lo->deleteLater();
+        e.hi->deleteLater();
+        e.on->deleteLater();
+    }
+    m_ruleEdits.clear();
+
+    m_hold->setValue(int(alarm.value(QLatin1String("hold_s")).toDouble()));
+
+    auto *grid = new QGridLayout;
+    grid->setHorizontalSpacing(10);
+    grid->setVerticalSpacing(6);
+    int row = 0;
+    for (const QJsonValue &v : rules) {
+        const QJsonObject r = v.toObject();
+        const QString key = r.value(QLatin1String("key")).toString();
+        const QString label = r.value(QLatin1String("label")).toString();
+        const QString unit = r.value(QLatin1String("unit")).toString();
+
+        auto *name = new QLabel(QStringLiteral("%1 %2").arg(label, unit), nullptr);
+        name->setObjectName(QStringLiteral("ruleName"));
+        auto *lo = new QLineEdit;
+        lo->setPlaceholderText(QStringLiteral("不限"));
+        lo->setFixedWidth(84);
+        auto *hi = new QLineEdit;
+        hi->setPlaceholderText(QStringLiteral("不限"));
+        hi->setFixedWidth(84);
+        auto *on = new QCheckBox(QStringLiteral("启用"));
+
+        const QJsonValue loV = r.value(QLatin1String("lo"));
+        const QJsonValue hiV = r.value(QLatin1String("hi"));
+        if (!loV.isNull() && !loV.isUndefined())
+            lo->setText(QString::number(loV.toDouble(), 'g', 8));
+        if (!hiV.isNull() && !hiV.isUndefined())
+            hi->setText(QString::number(hiV.toDouble(), 'g', 8));
+        on->setChecked(r.value(QLatin1String("enabled")).toBool());
+
+        auto *loLbl = new QLabel(QStringLiteral("下限"));
+        loLbl->setObjectName(QStringLiteral("muted"));
+        auto *hiLbl = new QLabel(QStringLiteral("上限"));
+        hiLbl->setObjectName(QStringLiteral("muted"));
+
+        grid->addWidget(name, row, 0);
+        grid->addWidget(loLbl, row, 1);
+        grid->addWidget(lo, row, 2);
+        grid->addWidget(hiLbl, row, 3);
+        grid->addWidget(hi, row, 4);
+        grid->addWidget(on, row, 5);
+        m_ruleEdits.append({key, lo, hi, on});
+        ++row;
+    }
+    grid->setColumnStretch(0, 2);
+    grid->setColumnStretch(6, 1);
+    m_ruleBox->addLayout(grid);
+}
+
+void MainWindow::saveRules()
+{
+    QJsonArray rules;
+    for (const RuleEdit &e : m_ruleEdits) {
+        QJsonObject r;
+        r.insert(QLatin1String("key"), e.key);
+        bool ok = false;
+        const double lo = e.lo->text().trimmed().toDouble(&ok);
+        r.insert(QLatin1String("lo"), ok ? QJsonValue(lo) : QJsonValue());
+        const double hi = e.hi->text().trimmed().toDouble(&ok);
+        r.insert(QLatin1String("hi"), ok ? QJsonValue(hi) : QJsonValue());
+        r.insert(QLatin1String("enabled"), e.on->isChecked());
+        rules.append(r);
+    }
+    QJsonObject payload;
+    payload.insert(QLatin1String("hold_s"), m_hold->value());
+    payload.insert(QLatin1String("rules"), rules);
+    m_api->saveRules(payload);
+}
+
+// ---------------------------------------------------------------- 数据回调
 void MainWindow::onHistory(const QVector<Sample> &points)
 {
     for (ChartCard *c : m_cards)
@@ -146,30 +656,139 @@ void MainWindow::onHistory(const QVector<Sample> &points)
         for (ChartCard *c : m_cards)
             c->append(s);
     }
-    if (!m_cards.isEmpty()) {
-        qInfo("[HIST] got %d points, series has %d, first ts=%.0f last ts=%.0f, window=%d min",
-              points.size(), m_cards.first()->count(),
-              points.isEmpty() ? 0.0 : points.first().ts,
-              points.isEmpty() ? 0.0 : points.last().ts,
-              m_windowMin);
-    }
 }
 
 void MainWindow::onSample(const Sample &s)
 {
     for (ChartCard *c : m_cards)
         c->append(s);
-    m_status->setText(QStringLiteral("实时 · 帧 %1 · %2")
-                          .arg(s.seq)
-                          .arg(QDateTime::currentDateTime().toString(QStringLiteral("hh:mm:ss"))));
+    if (m_hint)
+        m_hint->setText(QStringLiteral("实时帧 %1\n%2")
+                            .arg(s.seq)
+                            .arg(QDateTime::currentDateTime().toString(QStringLiteral("hh:mm:ss"))));
 }
 
 void MainWindow::onConnected(bool online)
 {
-    m_status->setText(online ? QStringLiteral("实时在线") : QStringLiteral("连接断开"));
+    m_wsOnline = online;
+    if (m_hint)
+        m_hint->setText(online ? QStringLiteral("实时在线") : QStringLiteral("连接断开"));
+    m_api->requestStatus();
 }
 
 void MainWindow::onNotice(const QString &text)
 {
-    m_status->setText(text);
+    if (m_hint)
+        m_hint->setText(text);
+}
+
+void MainWindow::onStatus(const QJsonObject &st)
+{
+    const QJsonValue ageV = st.value(QLatin1String("last_age_s"));
+    const double age = ageV.isNull() ? 1e9 : ageV.toDouble();
+    const QString source = st.value(QLatin1String("source")).toString();
+    const bool fresh = age < 30.0;
+    const bool fromDevice = fresh && source != QLatin1String("sim");
+
+    const QJsonObject mqtt = st.value(QLatin1String("mqtt")).toObject();
+    const QJsonObject fwd = st.value(QLatin1String("forward")).toObject();
+    const QJsonObject alarm = st.value(QLatin1String("alarm")).toObject();
+    const QJsonArray activeAlarms = alarm.value(QLatin1String("active")).toArray();
+    const QJsonObject state = st.value(QLatin1String("state")).toObject();
+
+    if (m_segs.size() == 6) {
+        setDot(m_segs[0].dot, fromDevice);
+        m_segs[0].detail->setText(QStringLiteral("来源 %1 · 最近帧 %2 秒前")
+                                      .arg(source.isEmpty() ? QStringLiteral("--") : source)
+                                      .arg(age > 1e8 ? QStringLiteral("--") : QString::number(age, 'f', 1)));
+        setDot(m_segs[1].dot, fromDevice);
+        m_segs[1].detail->setText(mqtt.value(QLatin1String("connected")).toBool()
+                                      ? QStringLiteral("MQTT 已连接 %1:%2")
+                                            .arg(mqtt.value(QLatin1String("host")).toString())
+                                            .arg(mqtt.value(QLatin1String("port")).toInt())
+                                      : QStringLiteral("MQTT 未连接"));
+        setDot(m_segs[2].dot, true);
+        m_segs[2].detail->setText(QStringLiteral("库中 %1 行 · 运行 %2 分钟")
+                                      .arg(st.value(QLatin1String("db_rows")).toInt())
+                                      .arg(int(st.value(QLatin1String("uptime_s")).toDouble() / 60)));
+        setDot(m_segs[3].dot, mqtt.value(QLatin1String("connected")).toBool());
+        m_segs[3].detail->setText(QStringLiteral("%1:%2 · 主题 %3")
+                                      .arg(mqtt.value(QLatin1String("host")).toString())
+                                      .arg(mqtt.value(QLatin1String("port")).toInt())
+                                      .arg(mqtt.value(QLatin1String("topic")).toString()));
+        setDot(m_segs[4].dot, fwd.value(QLatin1String("connected")).toBool());
+        const int pending = fwd.value(QLatin1String("pending")).toInt();
+        m_segs[4].detail->setText(pending > 0
+                                      ? QStringLiteral("待补传 %1 条").arg(pending)
+                                      : QStringLiteral("已同步 %1 条").arg(fwd.value(QLatin1String("sent_total")).toInt()));
+        setDot(m_segs[5].dot, m_wsOnline);
+        m_segs[5].detail->setText(m_wsOnline ? QStringLiteral("WebSocket 已连接")
+                                            : QStringLiteral("WebSocket 断开"));
+    }
+
+    if (m_summary) {
+        m_summary->setText(QStringLiteral("数据点 %1 · 库中 %2 行 · 待补传 %3 · 序号 %4 · 周期 %5 秒 · "
+                                          "当前告警 %6 条")
+                               .arg(st.value(QLatin1String("count")).toInt())
+                               .arg(st.value(QLatin1String("db_rows")).toInt())
+                               .arg(fwd.value(QLatin1String("pending")).toInt())
+                               .arg(st.value(QLatin1String("seq")).toInt())
+                               .arg(state.value(QLatin1String("interval")).toInt())
+                               .arg(activeAlarms.size()));
+    }
+    if (m_ctrlState) {
+        m_ctrlState->setText(QStringLiteral("当前状态：LED %1 · 蜂鸣器 %2 · 上报周期 %3 秒")
+                                 .arg(state.value(QLatin1String("led")).toInt() ? QStringLiteral("开")
+                                                                                : QStringLiteral("关"))
+                                 .arg(state.value(QLatin1String("beep")).toInt() ? QStringLiteral("开")
+                                                                                 : QStringLiteral("关"))
+                                 .arg(state.value(QLatin1String("interval")).toInt()));
+    }
+
+    if (m_banner) {
+        if (activeAlarms.isEmpty()) {
+            m_banner->setText(QStringLiteral("✓ 当前无告警，链路运行正常"));
+            m_banner->setStyleSheet(QString());
+        } else {
+            QStringList msgs;
+            for (const QJsonValue &v : activeAlarms)
+                msgs << v.toObject().value(QLatin1String("msg")).toString();
+            m_banner->setText(QStringLiteral("⚠ 告警中：") + msgs.join(QStringLiteral("　|　")));
+            m_banner->setStyleSheet(QLatin1String(kBannerAlarm));
+        }
+    }
+    refreshNavBadge(activeAlarms.size());
+}
+
+void MainWindow::onAlarm(const QJsonObject &alarm)
+{
+    rebuildRuleEditor(alarm);
+}
+
+void MainWindow::onEvents(const QJsonArray &events, int total)
+{
+    if (!m_evTable)
+        return;
+    m_evTable->setRowCount(events.size());
+    for (int i = 0; i < events.size(); ++i) {
+        const QJsonObject e = events.at(i).toObject();
+        const qint64 ms = qint64(e.value(QLatin1String("ts")).toDouble() * 1000);
+        const QString time = QDateTime::fromMSecsSinceEpoch(ms)
+                                 .toString(QStringLiteral("yyyy-MM-dd hh:mm:ss"));
+        const bool trig = e.value(QLatin1String("state")).toString() == QLatin1String("trigger");
+        auto *t = new QTableWidgetItem(time);
+        auto *rule = new QTableWidgetItem(e.value(QLatin1String("rule")).toString());
+        auto *st = new QTableWidgetItem(trig ? QStringLiteral("告警") : QStringLiteral("恢复"));
+        st->setForeground(trig ? QColor(m_dark ? "#f87171" : "#dc2626")
+                               : QColor(m_dark ? "#34d399" : "#0f9d63"));
+        auto *val = new QTableWidgetItem(fmt(e.value(QLatin1String("value"))));
+        auto *msg = new QTableWidgetItem(e.value(QLatin1String("msg")).toString());
+        m_evTable->setItem(i, 0, t);
+        m_evTable->setItem(i, 1, rule);
+        m_evTable->setItem(i, 2, st);
+        m_evTable->setItem(i, 3, val);
+        m_evTable->setItem(i, 4, msg);
+    }
+    if (m_evTotal)
+        m_evTotal->setText(QStringLiteral("历史事件（共 %1 条）").arg(total));
 }

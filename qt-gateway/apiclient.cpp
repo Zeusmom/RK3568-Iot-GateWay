@@ -1,9 +1,7 @@
 #include "apiclient.h"
 
 #include <QDateTime>
-#include <QJsonArray>
 #include <QJsonDocument>
-#include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -11,8 +9,17 @@
 #include <QUrl>
 #include <QWebSocket>
 
+namespace {
+QJsonObject parseObject(const QByteArray &raw)
+{
+    return QJsonDocument::fromJson(raw).object();
+}
+}  // namespace
+
 ApiClient::ApiClient(QObject *parent)
-    : QObject(parent), m_net(new QNetworkAccessManager(this)), m_ws(new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this))
+    : QObject(parent),
+      m_net(new QNetworkAccessManager(this)),
+      m_ws(new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this))
 {
     qRegisterMetaType<Sample>("Sample");
     qRegisterMetaType<QVector<Sample>>("QVector<Sample>");
@@ -79,17 +86,28 @@ void ApiClient::onWsText(const QString &text)
     emit sampleReady(s);
 }
 
+QNetworkReply *ApiClient::get(const QString &path)
+{
+    return m_net->get(QNetworkRequest(QUrl(m_base + path)));
+}
+
+QNetworkReply *ApiClient::post(const QString &path, const QJsonObject &body)
+{
+    QNetworkRequest req(QUrl(m_base + path));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    return m_net->post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+}
+
 void ApiClient::requestHistory(int minutes)
 {
-    QUrl url(m_base + QStringLiteral("/api/history?minutes=%1").arg(minutes));
-    QNetworkReply *reply = m_net->get(QNetworkRequest(url));
+    QNetworkReply *reply = get(QStringLiteral("/api/history?minutes=%1").arg(minutes));
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
             emit notice(QStringLiteral("历史数据拉取失败：") + reply->errorString());
             return;
         }
-        const QJsonObject root = QJsonDocument::fromJson(reply->readAll()).object();
+        const QJsonObject root = parseObject(reply->readAll());
         const QJsonArray arr = root.value(QLatin1String("points")).toArray();
         QVector<Sample> points;
         points.reserve(arr.size());
@@ -105,13 +123,71 @@ void ApiClient::requestHistory(int minutes)
     });
 }
 
+void ApiClient::requestStatus()
+{
+    QNetworkReply *reply = get(QStringLiteral("/api/status"));
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError)
+            return;
+        emit statusReady(parseObject(reply->readAll()));
+    });
+}
+
+void ApiClient::requestAlarm()
+{
+    QNetworkReply *reply = get(QStringLiteral("/api/alarm"));
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError)
+            return;
+        emit alarmReady(parseObject(reply->readAll()));
+    });
+}
+
+void ApiClient::requestEvents(int limit)
+{
+    QNetworkReply *reply = get(QStringLiteral("/api/events?limit=%1").arg(limit));
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError)
+            return;
+        const QJsonObject root = parseObject(reply->readAll());
+        emit eventsReady(root.value(QLatin1String("events")).toArray(),
+                         root.value(QLatin1String("total")).toInt());
+    });
+}
+
+void ApiClient::saveRules(const QJsonObject &payload)
+{
+    QNetworkReply *reply = post(QStringLiteral("/api/alarm/rules"), payload);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            emit notice(QStringLiteral("规则保存失败：") + reply->errorString());
+            return;
+        }
+        emit notice(QStringLiteral("规则已保存并生效"));
+        emit alarmReady(parseObject(reply->readAll()));
+    });
+}
+
 void ApiClient::sendControl(const QString &cmd, int val)
 {
-    QNetworkRequest req(QUrl(m_base + QStringLiteral("/api/control")));
-    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     QJsonObject body;
     body.insert(QLatin1String("cmd"), cmd);
     body.insert(QLatin1String("val"), val);
-    QNetworkReply *reply = m_net->post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, reply, &QNetworkReply::deleteLater);
+    QNetworkReply *reply = post(QStringLiteral("/api/control"), body);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            emit notice(QStringLiteral("命令发送失败：") + reply->errorString());
+            return;
+        }
+        const QJsonObject root = parseObject(reply->readAll());
+        emit notice(root.value(QLatin1String("sent")).toBool()
+                        ? QStringLiteral("命令已下发")
+                        : QStringLiteral("命令未发出（链路未就绪）"));
+        requestStatus();
+    });
 }

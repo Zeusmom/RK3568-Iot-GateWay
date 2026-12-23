@@ -8,6 +8,6 @@ int main(int argc, char *argv[])
     app.setApplicationName(QStringLiteral("qt-gateway"));
 
     MainWindow win;
-    win.show();
+    win.showMaximized();      // 板子屏幕 1024×768，写死 1200 宽会被截断
     return app.exec();
 }
