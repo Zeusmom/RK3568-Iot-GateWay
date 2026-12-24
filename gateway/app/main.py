@@ -53,6 +53,61 @@ def _apply_control(name: str, val):
         print(f"[CMD] {name} -> {state[name]}")
 
 
+async def _link_watchdog():
+    """采集端离线/恢复各写一条事件：界面变灰的同时事件页要留痕迹。
+
+    只跟踪本进程生命周期内观察到的状态变化，启动时尚未收到任何帧不判定。
+    """
+    phase = "init"                 # init / up / down
+    offline_from = 0.0             # 判定离线时最后一次收到帧的时刻
+    while True:
+        await asyncio.sleep(2)
+        if bus.last_rx == 0.0:
+            continue
+        now_online = bus.online()
+        now = round(time.time(), 1)
+
+        if phase == "init":
+            phase = "up" if now_online else "down"
+            offline_from = bus.last_rx
+            continue
+
+        if phase == "up" and not now_online:
+            phase = "down"
+            offline_from = bus.last_rx
+            ev = {
+                "ts": now,
+                "key": "link",
+                "rule": f"无帧超过 {int(config.OFFLINE_SEC)} 秒",
+                "value": round(now - offline_from, 1),
+                "state": "trigger",
+                "msg": "采集端离线：已超时无上报帧",
+            }
+        elif phase == "down" and now_online:
+            phase = "up"
+            gap = int(max(0, now - offline_from))
+            ev = {
+                "ts": now,
+                "key": "link",
+                "rule": "采集端恢复",
+                "value": float(gap),
+                "state": "recover",
+                "msg": f"采集端恢复上报（离线 {gap} 秒）",
+            }
+        else:
+            continue
+
+        try:
+            store.insert_event(ev)
+        except Exception as exc:
+            print(f"[LINK] 事件落库失败: {exc}")
+        try:
+            mqtt_link.publish_alarm(ev)
+        except Exception as exc:
+            print(f"[LINK] 事件外发失败: {exc}")
+        print(f"[LINK] {ev['state']} {ev['msg']}")
+
+
 @asynccontextmanager
 async def lifespan(app):
     store.open()
@@ -85,6 +140,7 @@ async def lifespan(app):
     forwarder.start()
 
     tasks = await start_sources(config, bus)
+    tasks.append(asyncio.create_task(_link_watchdog()))
     print(f"[WEB] http://0.0.0.0:{config.HTTP_PORT}")
     yield
 
