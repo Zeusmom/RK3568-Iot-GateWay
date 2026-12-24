@@ -31,7 +31,9 @@ def _env_int(name: str, default: int) -> int:
 
 
 # ---------------------------- 数据源 ----------------------------
-SIM_ENABLED = _env_bool("SIM_ENABLED", True)          # 模拟数据（无 STM32 时用）
+# 模拟数据源默认关闭：没接设备时宁可页面空着，也不要静默上报假数据。
+# 需要无硬件演示时显式开：SIM_ENABLED=true ./run.sh 或写进 override.conf
+SIM_ENABLED = _env_bool("SIM_ENABLED", False)
 SIM_INTERVAL_S = _env_float("SIM_INTERVAL_S", 2.0)    # 模拟上报周期
 
 SERIAL_ENABLED = _env_bool("SERIAL_ENABLED", False)   # 串口接 STM32（UART3）
