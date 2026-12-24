@@ -42,6 +42,18 @@ class Store:
             print("[DB] migrated: added column fwd, 历史数据标记为已上传")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_samples_ts ON samples(ts)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_samples_fwd ON samples(fwd)")
+        # 同一帧可能被 broker 重投多次（断线重连 / QoS 重发），用 (ts, seq) 兜底去重：
+        # ts 是设备整秒时间戳、seq 是帧序号，一帧唯一的组合；重复帧直接丢弃。
+        try:
+            self.conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_samples_ts_seq ON samples(ts, seq)")
+        except sqlite3.IntegrityError:
+            self.conn.execute(
+                "DELETE FROM samples WHERE rowid NOT IN"
+                " (SELECT MIN(rowid) FROM samples GROUP BY ts, seq)")
+            self.conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_samples_ts_seq ON samples(ts, seq)")
+            print("[DB] 检测到重复帧，已按 (ts,seq) 去重并建立唯一索引")
         self.conn.execute(
             """CREATE TABLE IF NOT EXISTS events (
                    ts    REAL NOT NULL,
@@ -64,7 +76,7 @@ class Store:
             return
         with self.lock:
             self.conn.execute(
-                "INSERT INTO samples (ts, seq, temp, humi, lux, press, uv,"
+                "INSERT OR IGNORE INTO samples (ts, seq, temp, humi, lux, press, uv,"
                 " temp_ext, humi_ext, source, fwd) VALUES (?,?,?,?,?,?,?,?,?,?,0)",
                 (
                     sample.get("ts"), sample.get("seq", 0),
