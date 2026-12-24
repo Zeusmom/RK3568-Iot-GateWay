@@ -19,7 +19,8 @@
 | 链路事件 | 超过 `OFFLINE_SEC`（默认 30s）无帧判定离线，写一条 `link` 离线事件；恢复上报再写一条并带离线时长，同样发 `edge/alarm` |
 | 远程控制 | 下行 `led` / `beep` / `interval`，上报周期 1~300 秒 |
 | 页面看日志 | 通过 `journalctl` 读网关 / mosquitto / 云端 broker 日志，不依赖 SSH |
-| 双前端 | Web 单文件（Canvas 手绘图表，零 CDN）+ Qt 5.15 桌面端，都支持深/浅主题 |
+| 双出口 failover | 有线 `end1` 优先、板载 WiFi `wlan0` 兜底：网线插拔自动重连，有线「假在线」（carrier 正常但 ping 不到网关）自动降级到 WiFi，恢复后自动回切；出口实时显示在状态页 |
+| 双前端 | Web 单文件（Canvas 手绘图表，零 CDN）+ Qt 5.15 桌面端（**EdgeScope**），都支持深/浅主题 |
 
 ## 2. 系统架构
 
@@ -51,7 +52,7 @@
 > 备选链路：网关启用 `SERIAL_ENABLED` / `TCP_ENABLED`（9000）接收串口 / 裸 TCP JSON 行；
 > STM32 也可切回 WiFi 版（`APP_NET_ETH=0`）经 ESP8266 连本机 mosquitto。
 > 板载 WiFi（`wlan0`，SWT6621S）已可用并连上 `CMCC-uf39`（`192.168.1.3`，metric 600），
-> 作为 `end1`（metric 101）之外的备份出口。
+> 作为 `end1`（metric 101）之外的备份出口；`edge-net-failover.service` 负责插拔自愈与假在线降级（见 5.5）。
 
 MQTT 报文与 STM32 固件 `app_pack.c` 一致。网口版通过 `app_config.h` 的 `APP_NET_ETH=1` 启用 LAN8720 + LwIP，
 broker/主题在 `app_secrets.h` 的 `EDGE_MQTT_*` 宏里配置；`ts` 为 UTC 秒（RTC 授时后才出现），`null` 表示该通道无效：
@@ -65,7 +66,7 @@ broker/主题在 `app_secrets.h` 的 `EDGE_MQTT_*` 宏里配置；`ts` 为 UTC �
 | 页面 | 内容 |
 |---|---|
 | 主页 | 5 指标曲线（`uv` 已随固件移除而删除；外部探头卡片保留但当前为 `null`），时间窗 5/30/120 分钟，Y 轴分格可调（自动 4 格 / 细 8 / 中 6 / 粗 2，步长按各卡自身量程自适应，刻度最多 6 条），网格 4×4 |
-| 状态 | 6 段链路逐段诊断 + 汇总（库中行数、待补传、序号、周期、当前告警数） |
+| 状态 | 6 段链路逐段诊断 + 汇总（库中行数、待补传、序号、周期、当前出口、当前告警数） |
 | 系统 | 本机 CPU 使用率、内存/磁盘占用、SoC 温度、运行时长、系统负载（读 `/proc` 与 `thermal_zone0`，1.5s 刷新） |
 | 控制 | LED 开/关、蜂鸣器、上报周期 1/5/10/30/60 秒 |
 | 事件 | 告警横幅、阈值规则编辑与保存、历史事件表 |
@@ -123,9 +124,22 @@ qmake && make -j4
 nohup ./qt-gateway > /tmp/qt.log 2>&1 &     # 需要 X 桌面，VNC 连 192.168.1.205:5900
 ```
 
-Qt 只做显示端，业务逻辑全在 Python 网关，避免两套实现漂移。
+Qt 只做显示端，业务逻辑全在 Python 网关，避免两套实现漂移。窗口标题与侧栏品牌为 **EdgeScope**。
 
-### 5.5 接入 STM32
+### 5.5 双出口 failover（可选，板内）
+
+```bash
+scp tools/net-failover.sh tools/edge-net-failover.service kickpi@192.168.1.3:/tmp/
+ssh kickpi@192.168.1.3
+sudo install -m 755 /tmp/net-failover.sh /usr/local/bin/edge-net-failover.sh
+sudo cp /tmp/edge-net-failover.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now edge-net-failover
+journalctl -u edge-net-failover -f          # 出口变化会打一行日志
+```
+
+`/run/edge-net-failover.json` 记录当前出口，网关 `/api/status` 的 `net` 字段读它，Web 与 Qt 状态页显示「出口 有线 end1 / WiFi wlan0」。
+
+### 5.6 接入 STM32
 
 **当前方案：网口直连（MQTT over TCP）。** RK3568 网口A 配静态 `192.168.10.1`，STM32 网口版（B1 拨码 **ON**）
 静态 `192.168.10.2`，经 LAN8720 + LwIP 直连板内 mosquitto 的 `1883` 端口，主题 `edge/property`，

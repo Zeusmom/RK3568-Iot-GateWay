@@ -145,7 +145,7 @@ void setDot(QLabel *dot, bool up)
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 {
-    setWindowTitle(QStringLiteral("STM32 + ARM Linux 异构数据采集与监控终端（Qt）"));
+    setWindowTitle(QStringLiteral("EdgeScope · STM32 + ARM Linux 边缘网关监控"));
     setStyleSheet(styleSheetFor(m_dark));
     resize(1000, 700);  // 兜底尺寸；实际以 showMaximized 为主（板内屏 1024×768）
 
@@ -203,7 +203,7 @@ QWidget *MainWindow::buildSidebar()
     lay->setContentsMargins(8, 14, 8, 12);
     lay->setSpacing(8);
 
-    auto *logo = new QLabel(QStringLiteral("K1 网关"), side);
+    auto *logo = new QLabel(QStringLiteral("EdgeScope"), side);
     logo->setObjectName(QStringLiteral("logo"));
     lay->addWidget(logo);
 
@@ -913,13 +913,24 @@ void MainWindow::onStatus(const QJsonObject &st)
     }
 
     if (m_summary) {
+        // 出口由网关注入（tools/net-failover.sh 维护）：有线优先，掉线自动切 WiFi
+        const QJsonObject net = st.value(QLatin1String("net")).toObject();
+        const QString exitDev = net.value(QLatin1String("exit_dev")).toString();
+        const QString exitKind = net.value(QLatin1String("exit_kind")).toString();
+        QString exitTxt = exitDev.isEmpty() ? QStringLiteral("--") : exitDev;
+        if (exitKind == QLatin1String("wired"))
+            exitTxt = QStringLiteral("有线 ") + exitDev;
+        else if (exitKind == QLatin1String("wifi"))
+            exitTxt = QStringLiteral("WiFi ") + exitDev;
+
         m_summary->setText(QStringLiteral("数据点 %1 · 库中 %2 行 · 待补传 %3 · 序号 %4 · 周期 %5 秒 · "
-                                          "当前告警 %6 条")
+                                          "出口 %6 · 当前告警 %7 条")
                                .arg(st.value(QLatin1String("count")).toInt())
                                .arg(st.value(QLatin1String("db_rows")).toInt())
                                .arg(fwd.value(QLatin1String("pending")).toInt())
                                .arg(st.value(QLatin1String("seq")).toInt())
                                .arg(state.value(QLatin1String("interval")).toInt())
+                               .arg(exitTxt)
                                .arg(activeAlarms.size()));
     }
     if (m_ctrlState) {

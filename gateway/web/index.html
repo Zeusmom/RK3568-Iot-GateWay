@@ -602,11 +602,18 @@ async function pollStatus() {
 
   const meta = document.getElementById("meta");
   if (st) {
+    // 出口：有线优先，掉线自动走 WiFi（由 tools/net-failover.sh 维护并写 /run 状态文件）
+    const net = st.net;
+    const netTxt = !net || !net.exit_dev
+      ? "--"
+      : (net.exit_kind === "wired" ? "有线 " + net.exit_dev
+        : net.exit_kind === "wifi" ? "WiFi " + net.exit_dev
+        : net.exit_dev);
     meta.innerHTML =
       "数据点 <b>" + st.count + "</b> · 库中 <b>" + st.db_rows + "</b> 行 · 待补传 <b>" +
       (fwd ? fwd.pending : "--") + "</b> · 序号 <b>" +
       (st.seq === null ? "--" : st.seq) + "</b> · 来源 <b>" + (st.source || "--") +
-      "</b> · 周期 <b>" + (st.state ? st.state.interval : "--") + "s</b> · 运行 <b>" +
+      "</b> · 出口 <b>" + netTxt + "</b> · 周期 <b>" + (st.state ? st.state.interval : "--") + "s</b> · 运行 <b>" +
       Math.round(st.uptime_s / 60) + " 分钟</b>";
   }
 

@@ -10,6 +10,7 @@
 """
 
 import asyncio
+import json
 import os
 import time
 from contextlib import asynccontextmanager
@@ -39,6 +40,34 @@ alarm = AlarmEngine(store, config.ALARM_RULES_PATH, mqtt_link.publish_alarm)
 
 ALLOWED_CMDS = ("led", "beep", "interval")
 state = {"led": 0, "beep": 0, "interval": int(config.SIM_INTERVAL_S)}
+
+# 出口状态由 tools/net-failover.sh 每 10s 写入 /run；没装该服务时返回 None，前端按「未知」处理
+NET_STATE_FILE = os.environ.get("NET_STATE_FILE", "/run/edge-net-failover.json")
+
+
+def _net_brief():
+    """当前互联网出口：有线优先（end1），掉线时自动走 WiFi（wlan0）。"""
+    try:
+        with open(NET_STATE_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    dev = d.get("exit_dev") or ""
+    wired = d.get("wired_state") or ""
+    if dev == "end1" and wired == "connected":
+        kind = "wired"
+    elif dev == "wlan0":
+        kind = "wifi"
+    else:
+        kind = "none"
+    return {
+        "exit_dev": dev,
+        "exit_kind": kind,
+        "wired_carrier": d.get("wired_carrier"),
+        "wired_state": wired,
+        "wifi_state": d.get("wifi_state") or "",
+        "probe_fail": d.get("probe_fail"),
+    }
 
 
 def _apply_control(name: str, val):
@@ -236,6 +265,7 @@ def api_status():
         },
         "forward": forwarder.stats(),
         "alarm": alarm.brief(),
+        "net": _net_brief(),
         "state": state,
     }
 
