@@ -300,16 +300,17 @@ QWidget *MainWindow::buildHomePage()
     }
 
     toolRow->addSpacing(12);
-    auto *precLabel = new QLabel(QStringLiteral("Y 轴步长"), page);
+    auto *precLabel = new QLabel(QStringLiteral("Y 轴分格"), page);
     precLabel->setObjectName(QStringLiteral("h2"));
     toolRow->addWidget(precLabel);
-    const double steps[] = {0.0, 0.1, 0.5, 1.0, 5.0};
-    const char *stepNames[] = {"自动", "0.1", "0.5", "1", "5"};
-    for (int i = 0; i < 5; ++i) {
-        auto *btn = new QPushButton(QString::fromUtf8(stepNames[i]), page);
-        const double st = steps[i];
-        btn->setProperty("active", qFuzzyCompare(st, m_step) || (st == 0.0 && m_step == 0.0));
-        connect(btn, &QPushButton::clicked, this, [this, st]() { setStep(st); });
+    // 每张卡按自己的量程分格：数值步长各不相同，用"疏密"而不是绝对值才合理
+    const int divs[] = {4, 8, 6, 2};
+    const char *divNames[] = {"自动", "细", "中", "粗"};
+    for (int i = 0; i < 4; ++i) {
+        auto *btn = new QPushButton(QString::fromUtf8(divNames[i]), page);
+        const int d = divs[i];
+        btn->setProperty("active", d == m_divisions);
+        connect(btn, &QPushButton::clicked, this, [this, d]() { setDivisions(d); });
         btn->setFixedWidth(54);
         toolRow->addWidget(btn);
         m_precButtons.append(btn);
@@ -365,18 +366,17 @@ void MainWindow::setWindowMinutes(int minutes)
     m_api->requestHistory(minutes);
 }
 
-void MainWindow::setStep(double step)
+void MainWindow::setDivisions(int n)
 {
-    m_step = step > 0 ? step : 0.0;
-    for (int i = 0; i < m_precButtons.size(); ++i) {
-        const double v = (i == 0) ? 0.0 : (i == 1 ? 0.1 : (i == 2 ? 0.5 : (i == 3 ? 1.0 : 5.0)));
-        const bool on = (v == 0.0) ? (m_step == 0.0) : qFuzzyCompare(v, m_step);
-        m_precButtons[i]->setProperty("active", on);
+    m_divisions = n;
+    const int divs[] = {4, 8, 6, 2};
+    for (int i = 0; i < m_precButtons.size() && i < 4; ++i) {
+        m_precButtons[i]->setProperty("active", divs[i] == n);
         m_precButtons[i]->style()->unpolish(m_precButtons[i]);
         m_precButtons[i]->style()->polish(m_precButtons[i]);
     }
     for (ChartCard *c : m_cards)
-        c->setStep(m_step);
+        c->setDivisions(n);
 }
 
 // ---------------------------------------------------------------- 主题切换

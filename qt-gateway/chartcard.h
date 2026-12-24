@@ -33,7 +33,8 @@ public:
     void append(const Sample &s);
     void appendMany(const QVector<Sample> &points);   // 批量灌历史：只在末尾刷新一次坐标轴
     void setWindowMinutes(int minutes);
-    void setStep(double step);            // Y 轴一格代表的数值，0 = 按量程自适应
+    void setStep(double step);            // 保留接口但不再用于 UI：>0 时按绝对步长
+    void setDivisions(int n);             // Y 轴分几格（2 粗 / 4 自动 / 6 中 / 8 细）
     void applyTheme(bool dark);           // 切换深/浅配色（坐标轴、网格、曲线）
     void clear();
     QString title() const { return m_title; }
@@ -48,6 +49,7 @@ private:
     QString m_unit;
     int m_decimals;
     double m_step = 0.0;
+    int m_divisions = 4;      // 目标格数，步长由各自量程 / 格数算出
     int m_windowMin = 30;
     bool m_dark = true;
     QColor m_color;

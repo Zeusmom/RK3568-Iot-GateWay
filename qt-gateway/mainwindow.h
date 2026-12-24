@@ -56,7 +56,7 @@ private:
     QWidget *buildSystemPage();
 
     void setWindowMinutes(int minutes);
-    void setStep(double step);
+    void setDivisions(int n);
     void updateSystemInfo();
     void applyTheme();
     void rebuildRuleEditor(const QJsonObject &alarm);
@@ -96,7 +96,7 @@ private:
     QVector<RuleEdit> m_ruleEdits;
 
     int m_windowMin = 30;
-    double m_step = 0.0;        // Y 轴一格代表的数值，0 = 自动
+    int m_divisions = 4;        // Y 轴目标格数：4 自动 / 8 细 / 6 中 / 2 粗
     bool m_wsOnline = false;
     bool m_dark = true;         // 主题：true 深色 / false 浅色
 

@@ -190,6 +190,12 @@ int ChartCard::count() const
     return m_series->count();
 }
 
+void ChartCard::setDivisions(int n)
+{
+    m_divisions = qBound(2, n, 8);
+    refreshAxes();
+}
+
 void ChartCard::setStep(double step)
 {
     m_step = step > 0 ? step : 0.0;
@@ -216,17 +222,17 @@ void ChartCard::refreshAxes()
         mx += 0.5;
     }
 
-    // Y 轴一格代表多少：手动指定时直接用该步长，自动模式按量程取 1/2/5×10^n，
-    // 目标约 4 格，这样网格密度固定、刻度都落在整齐的数上。
-    double step = (m_step > 0) ? m_step : niceStep((mx - mn) / 4.0);
+    // Y 轴一格代表多少：按这张卡自己的数据量程 / 目标格数算，再做 1/2/5 归一化。
+    // 这样温度（量程 0.04）与光强（量程 9800）各自都能得到合理的格宽，与单位无关。
+    double step = (m_step > 0) ? m_step : niceStep((mx - mn) / double(m_divisions));
     double lo = std::floor(mn / step) * step;
     double hi = std::ceil(mx / step) * step;
     if (hi - lo < step * 3.0)  // 至少 4 条刻度（3 格）
         hi = lo + step * 3.0;
 
     int ticks = int(std::round((hi - lo) / step)) + 1;
-    // 卡片高度只有 ~110px，刻度超过 5 条标签会互相重叠（QtCharts 会陷入反复排版）
-    ticks = qBound(4, ticks, 5);
+    // 卡片高度只有 ~110px，刻度超过 6 条标签就会互相重叠
+    ticks = qBound(4, ticks, 6);
     m_axisY->setTickCount(ticks);
     m_axisY->setRange(lo, hi);
 
