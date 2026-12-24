@@ -18,14 +18,16 @@ class QPushButton;
 class QSpinBox;
 class QStackedWidget;
 class QTableWidget;
+class QTimer;
 class QVBoxLayout;
 
 /**
- * 左侧导航 + 四个页面：
- *   主页  数据曲线（6 指标 + 时间窗 + 精度）
- *   状态  链路逐段监控（STM32 → ESP8266 → 网关 → MQTT → 云端 → 浏览器）
+ * 左侧导航 + 五个页面：
+ *   主页  数据曲线（温度/湿度/光照/气压/外部探头 + 时间窗 + Y 轴步长）
+ *   状态  链路逐段监控（STM32 → 网口 → 网关 → MQTT → 云端 → 浏览器）
  *   控制  向下位机下发 LED / 蜂鸣器 / 上报周期
  *   事件  当前告警 + 阈值规则编辑 + 历史事件
+ *   系统  本机 CPU / 内存 / 磁盘 / 温度 / 运行时长
  * 业务逻辑全部在 Python 网关，这里只做显示与交互。
  */
 class MainWindow : public QMainWindow {
@@ -51,9 +53,11 @@ private:
     QWidget *buildStatusPage();
     QWidget *buildControlPage();
     QWidget *buildEventPage();
+    QWidget *buildSystemPage();
 
     void setWindowMinutes(int minutes);
-    void setPrecision(int decimals);
+    void setStep(double step);
+    void updateSystemInfo();
     void applyTheme();
     void rebuildRuleEditor(const QJsonObject &alarm);
     void refreshNavBadge(int activeAlarms);
@@ -92,7 +96,11 @@ private:
     QVector<RuleEdit> m_ruleEdits;
 
     int m_windowMin = 30;
-    int m_precision = -1;
+    double m_step = 0.0;        // Y 轴一格代表的数值，0 = 自动
     bool m_wsOnline = false;
     bool m_dark = true;         // 主题：true 深色 / false 浅色
+
+    QVector<QLabel *> m_sysValues;   // 系统页：CPU/内存/磁盘/温度/时长/负载
+    QVector<QLabel *> m_sysHints;
+    QTimer *m_sysTimer = nullptr;
 };

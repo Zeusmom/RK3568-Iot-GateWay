@@ -4,6 +4,7 @@
 #include <QColor>
 #include <QDateTime>
 #include <QDoubleSpinBox>
+#include <QFile>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -15,6 +16,7 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QStorageInfo>
 #include <QStyle>
 #include <QTableWidget>
 #include <QTimer>
@@ -160,6 +162,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_stack->addWidget(buildStatusPage());
     m_stack->addWidget(buildControlPage());
     m_stack->addWidget(buildEventPage());
+    m_stack->addWidget(buildSystemPage());
     lay->addWidget(m_stack, 1);
 
     setCentralWidget(root);
@@ -182,6 +185,11 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     connect(poll, &QTimer::timeout, m_api, &ApiClient::requestStatus);
     poll->start();
     m_api->requestStatus();
+
+    // 系统页只在切到该页时刷新，避免空转读 /proc
+    m_sysTimer = new QTimer(this);
+    m_sysTimer->setInterval(1500);
+    connect(m_sysTimer, &QTimer::timeout, this, &MainWindow::updateSystemInfo);
 }
 
 // ---------------------------------------------------------------- 侧边导航
@@ -209,6 +217,7 @@ QWidget *MainWindow::buildSidebar()
     m_nav->addItem(QStringLiteral("状态"));
     m_nav->addItem(QStringLiteral("控制"));
     m_nav->addItem(QStringLiteral("事件"));
+    m_nav->addItem(QStringLiteral("系统"));
     m_nav->setCurrentRow(0);
     lay->addWidget(m_nav, 1);
     connect(m_nav, &QListWidget::currentRowChanged, this, &MainWindow::onNavChanged);
@@ -235,6 +244,14 @@ void MainWindow::onNavChanged(int index)
     if (index == 3) {
         m_api->requestAlarm();
         m_api->requestEvents(100);
+    }
+    if (m_sysTimer) {
+        if (index == 4) {
+            updateSystemInfo();
+            m_sysTimer->start();
+        } else {
+            m_sysTimer->stop();
+        }
     }
 }
 
@@ -283,17 +300,17 @@ QWidget *MainWindow::buildHomePage()
     }
 
     toolRow->addSpacing(12);
-    auto *precLabel = new QLabel(QStringLiteral("Y 轴精度"), page);
+    auto *precLabel = new QLabel(QStringLiteral("Y 轴步长"), page);
     precLabel->setObjectName(QStringLiteral("h2"));
     toolRow->addWidget(precLabel);
-    const int precs[] = {-1, 0, 1, 2, 3};
-    const char *precNames[] = {"自动", "0", "1", "2", "3"};
+    const double steps[] = {0.0, 0.1, 0.5, 1.0, 5.0};
+    const char *stepNames[] = {"自动", "0.1", "0.5", "1", "5"};
     for (int i = 0; i < 5; ++i) {
-        auto *btn = new QPushButton(QString::fromUtf8(precNames[i]), page);
-        const int p = precs[i];
-        btn->setProperty("active", p == m_precision);
-        connect(btn, &QPushButton::clicked, this, [this, p]() { setPrecision(p); });
-        btn->setFixedWidth(44);
+        auto *btn = new QPushButton(QString::fromUtf8(stepNames[i]), page);
+        const double st = steps[i];
+        btn->setProperty("active", qFuzzyCompare(st, m_step) || (st == 0.0 && m_step == 0.0));
+        connect(btn, &QPushButton::clicked, this, [this, st]() { setStep(st); });
+        btn->setFixedWidth(54);
         toolRow->addWidget(btn);
         m_precButtons.append(btn);
     }
@@ -348,17 +365,18 @@ void MainWindow::setWindowMinutes(int minutes)
     m_api->requestHistory(minutes);
 }
 
-void MainWindow::setPrecision(int decimals)
+void MainWindow::setStep(double step)
 {
-    m_precision = decimals;
+    m_step = step > 0 ? step : 0.0;
     for (int i = 0; i < m_precButtons.size(); ++i) {
-        const int v = (i == 0) ? -1 : (i - 1);
-        m_precButtons[i]->setProperty("active", v == decimals);
+        const double v = (i == 0) ? 0.0 : (i == 1 ? 0.1 : (i == 2 ? 0.5 : (i == 3 ? 1.0 : 5.0)));
+        const bool on = (v == 0.0) ? (m_step == 0.0) : qFuzzyCompare(v, m_step);
+        m_precButtons[i]->setProperty("active", on);
         m_precButtons[i]->style()->unpolish(m_precButtons[i]);
         m_precButtons[i]->style()->polish(m_precButtons[i]);
     }
     for (ChartCard *c : m_cards)
-        c->setPrecision(decimals);
+        c->setStep(m_step);
 }
 
 // ---------------------------------------------------------------- 主题切换
@@ -560,6 +578,179 @@ QWidget *MainWindow::buildEventPage()
     return page;
 }
 
+// ---------------------------------------------------------------- 系统页
+QWidget *MainWindow::buildSystemPage()
+{
+    auto *page = new QWidget(this);
+    auto *lay = new QVBoxLayout(page);
+    lay->setContentsMargins(16, 14, 16, 12);
+    lay->setSpacing(10);
+
+    auto *title = new QLabel(QStringLiteral("系统状态"), page);
+    title->setObjectName(QStringLiteral("title"));
+    auto *sub = new QLabel(QStringLiteral("RK3568 · 本机 CPU / 内存 / 磁盘 / 温度（读 /proc 与 thermal）"), page);
+    sub->setObjectName(QStringLiteral("sub"));
+    lay->addWidget(title);
+    lay->addWidget(sub);
+
+    auto *grid = new QGridLayout;
+    grid->setSpacing(10);
+
+    const char *names[] = {"CPU 使用率", "内存占用", "磁盘占用", "SoC 温度", "运行时长", "系统负载"};
+    int row = 0, col = 0;
+    for (const char *n : names) {
+        auto *box = new QFrame(page);
+        box->setObjectName(QStringLiteral("panel"));
+        auto *bl = new QVBoxLayout(box);
+        bl->setContentsMargins(14, 12, 14, 12);
+        bl->setSpacing(2);
+
+        auto *name = new QLabel(QString::fromUtf8(n), box);
+        name->setObjectName(QStringLiteral("muted"));
+        auto *val = new QLabel(QStringLiteral("--"), box);
+        val->setObjectName(QStringLiteral("value"));
+        auto *hint = new QLabel(QString(), box);
+        hint->setObjectName(QStringLiteral("sub"));
+
+        bl->addWidget(name);
+        bl->addWidget(val);
+        bl->addWidget(hint);
+        bl->addStretch(1);
+
+        grid->addWidget(box, row, col);
+        m_sysValues.append(val);
+        m_sysHints.append(hint);
+        if (++col == 3) { col = 0; ++row; }
+    }
+    lay->addLayout(grid);
+    lay->addStretch(1);
+
+    return page;
+}
+
+void MainWindow::updateSystemInfo()
+{
+    // ---- CPU：/proc/stat 两次采样求差 ----
+    static quint64 prevTotal = 0, prevIdle = 0;
+    double cpuPercent = -1.0;
+    QFile stat(QStringLiteral("/proc/stat"));
+    if (stat.open(QIODevice::ReadOnly)) {
+        const QList<QByteArray> f = stat.readLine().simplified().split(' ');
+        stat.close();
+        if (f.size() >= 5) {
+            quint64 total = 0;
+            for (int i = 1; i < f.size(); ++i)
+                total += f.at(i).toULongLong();
+            quint64 idle = f.at(4).toULongLong();
+            if (f.size() > 5)
+                idle += f.at(5).toULongLong();      // iowait 也算空闲
+            if (prevTotal > 0 && total > prevTotal) {
+                const double dt = double(total - prevTotal);
+                cpuPercent = 100.0 * (dt - double(idle - prevIdle)) / dt;
+            }
+            prevTotal = total;
+            prevIdle = idle;
+        }
+    }
+
+    // ---- 内存：MemTotal / MemAvailable ----
+    double memUsedPct = -1.0;
+    double memUsedGb = 0, memTotalGb = 0;
+    QFile mem(QStringLiteral("/proc/meminfo"));
+    if (mem.open(QIODevice::ReadOnly)) {
+        const QByteArray all = mem.readAll();
+        mem.close();
+        auto kb = [&all](const char *key) -> double {
+            const int i = all.indexOf(key);
+            if (i < 0)
+                return 0;
+            const QByteArray tail = all.mid(i + int(qstrlen(key))).trimmed();
+            return tail.split(' ').value(0).toDouble() / 1024.0 / 1024.0;  // kB -> GB
+        };
+        memTotalGb = kb("MemTotal:");
+        const double availGb = kb("MemAvailable:");
+        if (memTotalGb > 0) {
+            memUsedGb = memTotalGb - availGb;
+            memUsedPct = 100.0 * memUsedGb / memTotalGb;
+        }
+    }
+
+    // ---- 磁盘：根分区 ----
+    double diskUsedPct = -1.0;
+    double diskUsedGb = 0, diskTotalGb = 0;
+    const QStorageInfo root = QStorageInfo::root();
+    if (root.isValid() && root.bytesTotal() > 0) {
+        diskTotalGb = double(root.bytesTotal()) / 1024.0 / 1024.0 / 1024.0;
+        diskUsedGb = diskTotalGb - double(root.bytesAvailable()) / 1024.0 / 1024.0 / 1024.0;
+        diskUsedPct = 100.0 * diskUsedGb / diskTotalGb;
+    }
+
+    // ---- SoC 温度 ----
+    double tempC = -1.0;
+    QFile tz(QStringLiteral("/sys/class/thermal/thermal_zone0/temp"));
+    if (tz.open(QIODevice::ReadOnly)) {
+        tempC = tz.readAll().trimmed().toDouble() / 1000.0;
+        tz.close();
+    }
+
+    // ---- 运行时长 ----
+    double upSec = -1.0;
+    QFile up(QStringLiteral("/proc/uptime"));
+    if (up.open(QIODevice::ReadOnly)) {
+        upSec = up.readAll().split(' ').value(0).toDouble();
+        up.close();
+    }
+
+    // ---- 负载 ----
+    QString load3;
+    QFile la(QStringLiteral("/proc/loadavg"));
+    if (la.open(QIODevice::ReadOnly)) {
+        const QList<QByteArray> p = la.readAll().trimmed().split(' ');
+        la.close();
+        if (p.size() >= 3)
+            load3 = QStringLiteral("%1 / %2 / %3").arg(QString::fromLatin1(p.at(0)),
+                                                       QString::fromLatin1(p.at(1)),
+                                                       QString::fromLatin1(p.at(2)));
+    }
+
+    if (m_sysValues.size() < 6)
+        return;
+
+    m_sysValues[0]->setText(cpuPercent < 0 ? QStringLiteral("--")
+                                           : QStringLiteral("%1 %").arg(cpuPercent, 0, 'f', 1));
+    m_sysHints[0]->setText(QStringLiteral("上电后首次采样需 1.5 秒"));
+
+    m_sysValues[1]->setText(memUsedPct < 0 ? QStringLiteral("--")
+                                           : QStringLiteral("%1 %").arg(memUsedPct, 0, 'f', 1));
+    m_sysHints[1]->setText(memTotalGb > 0 ? QStringLiteral("%1 / %2 GB")
+                                               .arg(memUsedGb, 0, 'f', 2)
+                                               .arg(memTotalGb, 0, 'f', 2)
+                                         : QString());
+
+    m_sysValues[2]->setText(diskUsedPct < 0 ? QStringLiteral("--")
+                                            : QStringLiteral("%1 %").arg(diskUsedPct, 0, 'f', 1));
+    m_sysHints[2]->setText(diskTotalGb > 0 ? QStringLiteral("%1 / %2 GB")
+                                                 .arg(diskUsedGb, 0, 'f', 1)
+                                                 .arg(diskTotalGb, 0, 'f', 1)
+                                           : QString());
+
+    m_sysValues[3]->setText(tempC < 0 ? QStringLiteral("--")
+                                      : QStringLiteral("%1 °C").arg(tempC, 0, 'f', 1));
+    m_sysHints[3]->setText(QStringLiteral("thermal_zone0"));
+
+    if (upSec < 0) {
+        m_sysValues[4]->setText(QStringLiteral("--"));
+    } else {
+        const int h = int(upSec) / 3600;
+        const int m = (int(upSec) % 3600) / 60;
+        m_sysValues[4]->setText(QStringLiteral("%1 小时 %2 分").arg(h).arg(m));
+    }
+    m_sysHints[4]->setText(QStringLiteral("自本次上电起"));
+
+    m_sysValues[5]->setText(load3.isEmpty() ? QStringLiteral("--") : load3);
+    m_sysHints[5]->setText(QStringLiteral("1 / 5 / 15 分钟平均"));
+}
+
 void MainWindow::rebuildRuleEditor(const QJsonObject &alarm)
 {
     const QJsonArray rules = alarm.value(QLatin1String("rules")).toArray();
@@ -649,11 +840,9 @@ void MainWindow::saveRules()
 // ---------------------------------------------------------------- 数据回调
 void MainWindow::onHistory(const QVector<Sample> &points)
 {
-    for (ChartCard *c : m_cards)
+    for (ChartCard *c : m_cards) {
         c->clear();
-    for (const Sample &s : points) {
-        for (ChartCard *c : m_cards)
-            c->append(s);
+        c->appendMany(points);
     }
 }
 

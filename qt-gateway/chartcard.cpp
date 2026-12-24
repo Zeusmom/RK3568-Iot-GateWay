@@ -59,7 +59,7 @@ ChartCard::ChartCard(const QString &title, const QString &unit, int decimals,
 
     m_axisX = new QDateTimeAxis;
     m_axisX->setFormat(QStringLiteral("hh:mm"));
-    m_axisX->setTickCount(3);
+    m_axisX->setTickCount(5);          // 4 列：每格 = 时间窗的 1/4
     m_axisX->setLabelsColor(QColor("#7d8ba6"));
     m_axisX->setGridLineColor(QColor("#1d2a44"));
     m_axisX->setLineVisible(false);
@@ -111,16 +111,56 @@ void ChartCard::applyTheme(bool dark)
 
 void ChartCard::append(const Sample &s)
 {
+    if (appendPoint(s)) {
+        trimSeries();
+        refreshAxes();
+    }
+}
+
+void ChartCard::appendMany(const QVector<Sample> &points)
+{
+    QVector<QPointF> pts;
+    pts.reserve(points.size());
+    for (const Sample &s : points) {
+        const double v = m_get(s);
+        if (std::isnan(v) || s.ts <= 0)
+            continue;
+        m_value->setText(QString::number(v, 'f', m_decimals) +
+                         (m_unit.isEmpty() ? QString() : QStringLiteral(" ") + m_unit));
+        pts.append(QPointF(qreal(s.ts * 1000.0), v));
+    }
+
+    // 历史一次可能上千点，逐点 append 会触发 O(n²) 重排把界面卡死，
+    // 这里先抽样到 ~800 点再一次性 replace()。
+    const int kMax = 800;
+    if (pts.size() > kMax) {
+        const int stride = pts.size() / kMax + 1;
+        QVector<QPointF> thinned;
+        thinned.reserve(kMax + 1);
+        for (int i = 0; i < pts.size(); i += stride)
+            thinned.append(pts.at(i));
+        if (!thinned.isEmpty() && thinned.last() != pts.last())
+            thinned.append(pts.last());
+        pts = thinned;
+    }
+    m_series->replace(pts);
+    refreshAxes();
+}
+
+bool ChartCard::appendPoint(const Sample &s)
+{
     const double v = m_get(s);
     if (std::isnan(v) || s.ts <= 0)
-        return;
+        return false;
 
     m_value->setText(QString::number(v, 'f', m_decimals) +
                      (m_unit.isEmpty() ? QString() : QStringLiteral(" ") + m_unit));
+    m_series->append(qreal(s.ts * 1000.0), v);
+    return true;
+}
 
-    const qreal x = s.ts * 1000.0;
-    m_series->append(x, v);
-
+void ChartCard::trimSeries()
+{
     // 超出时间窗的点裁掉，避免曲线无限增长把内存吃满
     const qint64 cutoff = QDateTime::currentMSecsSinceEpoch() - m_windowMin * 60000LL;
     int drop = 0;
@@ -129,20 +169,12 @@ void ChartCard::append(const Sample &s)
         ++drop;
     if (drop > 0)
         m_series->removePoints(0, drop);
-
-    refreshAxes();
 }
 
 void ChartCard::setWindowMinutes(int minutes)
 {
     m_windowMin = qMax(1, minutes);
-    const qint64 cutoff = QDateTime::currentMSecsSinceEpoch() - m_windowMin * 60000LL;
-    int drop = 0;
-    const auto pts = m_series->pointsVector();
-    while (drop < pts.size() && pts.at(drop).x() < cutoff)
-        ++drop;
-    if (drop > 0)
-        m_series->removePoints(0, drop);
+    trimSeries();
     refreshAxes();
 }
 
@@ -158,9 +190,9 @@ int ChartCard::count() const
     return m_series->count();
 }
 
-void ChartCard::setPrecision(int decimals)
+void ChartCard::setStep(double step)
 {
-    m_precision = decimals;
+    m_step = step > 0 ? step : 0.0;
     refreshAxes();
 }
 
@@ -184,30 +216,24 @@ void ChartCard::refreshAxes()
         mx += 0.5;
     }
 
-    // Y 轴刻度改成“整齐步长”：先按数据量程选一个 1/2/5×10^n 的步长，
-    // 再把上下界对齐到步长整数倍，这样不会出现 6.22/6.16/6.10 这种过细的刻度。
-    double step = niceStep((mx - mn) / 3.0);
-    if (m_precision >= 0) {
-        // 用户指定了小数位，步长不能细于该精度能表达的最小间隔
-        const double minStep = std::pow(10.0, -m_precision);
-        if (step < minStep)
-            step = niceStep(minStep);
-    }
+    // Y 轴一格代表多少：手动指定时直接用该步长，自动模式按量程取 1/2/5×10^n，
+    // 目标约 4 格，这样网格密度固定、刻度都落在整齐的数上。
+    double step = (m_step > 0) ? m_step : niceStep((mx - mn) / 4.0);
     double lo = std::floor(mn / step) * step;
     double hi = std::ceil(mx / step) * step;
-    if (hi - lo < step * 2.0)  // 至少留 3 条刻度
-        hi = lo + step * 2.0;
+    if (hi - lo < step * 3.0)  // 至少 4 条刻度（3 格）
+        hi = lo + step * 3.0;
 
     int ticks = int(std::round((hi - lo) / step)) + 1;
-    ticks = qBound(3, ticks, 6);
+    // 卡片高度只有 ~110px，刻度超过 5 条标签会互相重叠（QtCharts 会陷入反复排版）
+    ticks = qBound(4, ticks, 5);
     m_axisY->setTickCount(ticks);
     m_axisY->setRange(lo, hi);
 
-    int decimals = m_precision;
-    if (decimals < 0) {
-        // 自适应：由步长决定需要几位小数（步长 0.1 → 1 位，1 → 0 位）
-        decimals = step >= 1.0 ? 0 : int(std::ceil(-std::log10(step) - 1e-9));
-        decimals = qBound(0, decimals, 3);
-    }
+    // 小数位由步长决定：步长 1 → 0 位，0.1 → 1 位，0.05 → 2 位
+    int decimals = 0;
+    if (step < 1.0)
+        decimals = int(std::ceil(-std::log10(step) - 1e-9));
+    decimals = qBound(0, decimals, 3);
     m_axisY->setLabelFormat(QStringLiteral("%.") + QString::number(decimals) + QStringLiteral("f"));
 }

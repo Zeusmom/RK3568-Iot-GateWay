@@ -31,8 +31,9 @@ public:
               const QColor &color, Getter getter, QWidget *parent = nullptr);
 
     void append(const Sample &s);
+    void appendMany(const QVector<Sample> &points);   // 批量灌历史：只在末尾刷新一次坐标轴
     void setWindowMinutes(int minutes);
-    void setPrecision(int decimals);      // -1 = 按量程自适应，0~3 = 固定小数位
+    void setStep(double step);            // Y 轴一格代表的数值，0 = 按量程自适应
     void applyTheme(bool dark);           // 切换深/浅配色（坐标轴、网格、曲线）
     void clear();
     QString title() const { return m_title; }
@@ -40,11 +41,13 @@ public:
 
 private:
     void refreshAxes();
+    bool appendPoint(const Sample &s);    // 追加一个点，不触发重排
+    void trimSeries();
 
     QString m_title;
     QString m_unit;
     int m_decimals;
-    int m_precision = -1;
+    double m_step = 0.0;
     int m_windowMin = 30;
     bool m_dark = true;
     QColor m_color;
