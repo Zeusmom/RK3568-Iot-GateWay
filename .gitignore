@@ -1,5 +1,7 @@
-# 体积大、与源码无关
-tools/
+# 体积大、与源码无关（只忽略官方工具与抓屏临时目录，自己写的脚本要入库）
+tools/RKDevTool_v3.30_for_window/
+tools/DriverAssitant_v5.13/
+tools/vncviewer64-*.exe
 .screenshots/
 
 # 运行时数据

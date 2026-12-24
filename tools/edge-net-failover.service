@@ -1,0 +1,15 @@
+[Unit]
+Description=Edge dual-uplink failover (wired end1 preferred, WiFi wlan0 backup)
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/edge-net-failover.sh
+Restart=always
+RestartSec=5
+# 只读 /sys 与 NetworkManager，不需要额外权限；日志走 journal (tag: edge-net-failover)
+Environment=INTERVAL=10
+
+[Install]
+WantedBy=multi-user.target
