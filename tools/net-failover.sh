@@ -40,6 +40,54 @@ set_wired_metric() {
     nmcli device reapply "$IF_WIRED" >/dev/null 2>&1 || nmcli device connect "$IF_WIRED" >/dev/null 2>&1
 }
 
+# 按接口探测网关：本板 ping 是 GNU inetutils（没有 -I/-S），不能按网卡/源地址绑定，
+# 所以先试 iputils 风格 -I，失败再退回 python3 原始 ICMP + SO_BINDTODEVICE。
+ping_dev() {
+    ping -I "$1" -c 1 -W 2 -q "$PROBE_IP" >/dev/null 2>&1 && return 0
+    command -v python3 >/dev/null 2>&1 || return 1
+    python3 - "$1" "$PROBE_IP" <<'PY'
+import os, socket, struct, sys, time
+
+dev, ip = sys.argv[1], sys.argv[2]
+SO_BINDTODEVICE = 25  # 仅允许该网卡收发，确保探的是有线这条路
+
+
+def checksum(buf):
+    if len(buf) % 2:
+        buf += b"\0"
+    total = sum(struct.unpack("!%dH" % (len(buf) // 2), buf))
+    total = (total >> 16) + (total & 0xFFFF)
+    total += total >> 16
+    return ~total & 0xFFFF
+
+
+try:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
+    sock.setsockopt(socket.SOL_SOCKET, SO_BINDTODEVICE, dev.encode() + b"\0")
+    sock.settimeout(2)
+    ident = os.getpid() & 0xFFFF
+    head = struct.pack("!BBHHH", 8, 0, 0, ident, 1)
+    packet = struct.pack("!BBHHH", 8, 0, checksum(head + b"probe"), ident, 1) + b"probe"
+    sock.sendto(packet, (ip, 0))
+    t0 = time.time()
+    while time.time() - t0 < 2:
+        data, addr = sock.recvfrom(1024)
+        if addr[0] == ip and data[20] == 0:  # 0 = echo reply
+            sys.exit(0)
+except Exception:
+    sys.exit(1)
+sys.exit(1)
+PY
+}
+
+# 有线是否真能用：有线已是默认出口时直接 ping，否则按接口探
+wired_ok() {
+    if [ "$(exit_dev)" = "$IF_WIRED" ]; then
+        ping -c 1 -W 2 -q "$PROBE_IP" >/dev/null 2>&1 && return 0
+    fi
+    ping_dev "$IF_WIRED"
+}
+
 log() { logger -t edge-net-failover -- "$*"; echo "$(date '+%F %T') $*"; }
 
 fail=0
@@ -61,7 +109,7 @@ while :; do
 
     # 3) 有线可用性判定：carrier 通 ≠ 能上网，用 ping 网关作为「真在线」判据
     if [ "$wired_state" = "connected" ]; then
-        if ping -I "$IF_WIRED" -c 1 -W 2 -q "$PROBE_IP" >/dev/null 2>&1; then
+        if wired_ok; then
             fail=0
             cur=$(wired_metric)
             if [ "$cur" != "$METRIC_GOOD" ]; then
