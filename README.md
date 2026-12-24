@@ -20,6 +20,7 @@
 | 远程控制 | 下行 `led` / `beep` / `interval`，上报周期 1~300 秒 |
 | 页面看日志 | 通过 `journalctl` 读网关 / mosquitto / 云端 broker 日志，不依赖 SSH |
 | 双出口 failover | 有线 `end1` 优先、板载 WiFi `wlan0` 兜底：网线插拔自动重连，有线「假在线」（carrier 正常但 ping 不到网关）自动降级到 WiFi，恢复后自动回切；出口实时显示在状态页 |
+| MQTT 鉴权 | mosquitto 关匿名 + 账号密码 + 主题 ACL：设备账号只能写 `edge/property`、只能读 `edge/cmd`，网关账号负责下行与 `edge/alarm`，错误密码与跨主题访问都被拒 |
 | 双前端 | Web 单文件（Canvas 手绘图表，零 CDN）+ Qt 5.15 桌面端（**EdgeScope**），都支持深/浅主题 |
 
 ## 2. 系统架构
@@ -164,12 +165,25 @@ clientId `stm32-edgegw-eth`；板内同时设 `MQTT_SOURCE_ENABLED=true`、`SIM_
 - **串口 / 裸 TCP**：STM32 USART6 ↔ K1 MINI UART3（PC6→Pin10、PC7←Pin8、GND↔GND）或 STM32 以太网推 JSON 行到网关 `:9000`，
   详见 [docs/物联网终端-移植方案.md](docs/物联网终端-移植方案.md) 第 3 节与 `gateway/config.py`。
 
+### 5.7 MQTT 鉴权（板内）
+
+```bash
+# 建账号 + ACL（stm32 只能写 edge/property、读 edge/cmd；gateway 反向 + edge/alarm）
+sudo PASS=你的密码 sh tools/board-setup/03-mqtt-auth.sh              # 先保留匿名，等固件刷完
+sudo PASS=你的密码 sh tools/board-setup/03-mqtt-auth.sh --close-anon # 固件与网关都带账号后再关匿名
+```
+
+两端凭据：固件在 `App/Config/app_secrets.h` 的 `EDGE_MQTT_USER/PASS`（编译进 CONNECT 报文），
+网关在 `iot-gateway.service.d/override.conf` 的 `MQTT_USER/MQTT_PASS`。切换顺序必须是
+「先建号（留匿名）→ 刷固件带账号 → 网关带账号 → 关匿名」，否则关匿名那一刻设备就断了，OTA 也发不进去。
+
 ## 6. 关键技术点
 
 | 问题 | 做法 | 为什么这样做 |
 |---|---|---|
 | 断网丢数据 | 入库即持久化，`fwd=0` 当队列；恢复后按 rowid 补发，QoS1 确认成功才置 1 | 用数据库当队列，掉电也不丢；逐条确认避免"发出去就当成功" |
 | 告警抖动 | 阈值 + `hold_s` 持续满足才触发，恢复也记事件 | 现场传感器毛刺多，防抖比单点阈值实用 |
+| 非法接入 | broker 关匿名 + 账号密码 + 主题 ACL（设备账号只能写上行主题） | 局域网里任何设备都能冒充设备发数据的话，网关数据就不可信 |
 | 双端界面 | Web 单文件（零依赖、零 CDN）+ Qt 桌面端 | Web 方便远程看；Qt 是嵌入式岗位的真实交付形态 |
 | Y 轴刻度难看 | 量程选 `1/2/5×10ⁿ` 步长后对齐上下界，小数位跟随步长 | 固定小数位会在小量程下出现 6.22/6.16/6.10 这类碎刻度 |
 | 窗口被截断 | 排查发现是头部按钮行把窗口**最小宽度**撑到 1181px，而非 `resize` 写死 | Qt 最大化不会小于 minimumSize，改布局才有效 |
