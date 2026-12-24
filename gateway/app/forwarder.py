@@ -97,16 +97,21 @@ class Forwarder:
             acked = []
             for row in rows:
                 body = json.dumps(build_payload(row), separators=(",", ":"))
-                info = self.client.publish(self.topic, body, qos=1)
+                info = self.client.publish(self.topic, body, qos=self.cfg.CLOUD_QOS)
                 try:
-                    info.wait_for_publish(timeout=5)
+                    info.wait_for_publish(timeout=self.cfg.CLOUD_ACK_TIMEOUT)
                 except (ValueError, RuntimeError) as exc:
                     self.last_error = f"publish: {exc}"
-                if info.is_published():
+                # QoS0 没有 PUBACK，rc==0 即代表已写入 socket/broker；
+                # QoS1 只有收到 PUBACK 才会 is_published()。
+                done = info.is_published() or (self.cfg.CLOUD_QOS == 0 and info.rc == 0)
+                if done:
                     acked.append(row["rowid"])
                 else:
                     self.last_error = "publish timeout"
                     break                     # 链路有问题，剩下的下一轮再来
+                if self.cfg.CLOUD_RATE_S > 0:
+                    time.sleep(self.cfg.CLOUD_RATE_S)   # 防公有云限速丢包
             if acked:
                 self.store.mark_forwarded(acked)
                 self.sent_total += len(acked)

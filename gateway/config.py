@@ -71,6 +71,11 @@ CLOUD_USER = os.getenv("CLOUD_USER", "")
 CLOUD_PASS = os.getenv("CLOUD_PASS", "")
 CLOUD_BATCH = _env_int("CLOUD_BATCH", 50)             # 每轮补传条数
 CLOUD_POLL_S = _env_float("CLOUD_POLL_S", 0.5)        # 补传轮询间隔
+# 公有云（如巴法云）不回 PUBACK，QoS1 等确认会一直超时，需按平台设 QoS0；
+# QoS0 下只要 publish 成功入队即视为送达，可靠性依赖 broker 端收包。
+CLOUD_QOS = _env_int("CLOUD_QOS", 1)
+CLOUD_ACK_TIMEOUT = _env_float("CLOUD_ACK_TIMEOUT", 5.0)   # QoS1 等 PUBACK 的秒数
+CLOUD_RATE_S = _env_float("CLOUD_RATE_S", 0.0)             # 两条之间的最小间隔，防云平台限速
 
 # ---------------------------- 告警 ----------------------------
 ALARM_ENABLED = _env_bool("ALARM_ENABLED", True)

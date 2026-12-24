@@ -14,7 +14,7 @@
 |---|---|
 | 实时采集 | 温度 / 湿度 / 光照 / 气压，STM32 周期上报，周期可下发；界面保留紫外与外部探头卡片，但网口版固件已移除 GUVA 且 RS485 编译关闭，这两路暂为 `null` |
 | 链路诊断 | 采集端 → 以太网 → 网关 → MQTT → 云端补传 → 显示端，逐段亮灯判断 |
-| 断网补传 | 采到即入库，`fwd=0` 当持久化队列；云端恢复后按行号补发，QoS1 逐条确认后置 1 |
+| 断网补传 | 采到即入库，`fwd=0` 当持久化队列；云端恢复后按行号补发。本机 broker 走 QoS1 逐条确认，公有云（巴法云不回 PUBACK）走 QoS0 + 限速 |
 | 阈值告警 | 规则前端可编辑（下限/上限/启用），`hold_s` 防抖，触发与恢复都落库并发 `edge/alarm` |
 | 链路事件 | 超过 `OFFLINE_SEC`（默认 30s）无帧判定离线，写一条 `link` 离线事件；恢复上报再写一条并带离线时长，同样发 `edge/alarm` |
 | 远程控制 | 下行 `led` / `beep` / `interval`，上报周期 1~300 秒 |
@@ -37,7 +37,7 @@
         └──▶│ 边缘网关 Python/FastAPI │   │  systemd: iot-gateway
             │  ├ SQLite(WAL) samples   │   │
             │  ├ SQLite events         │   │
-            │  ├ 补传队列 fwd=0/1      │───┼──▶ cloud/property
+            │  ├ 补传队列 fwd=0/1      │───┼──▶ 巴法云 mqtt.bemfa.com:9501
             │  ├ 告警引擎（阈值+防抖） │───┼──▶ edge/alarm
             │  └ HTTP :8000 + WS /ws   │   │
             └───────────┬─────────────┘   │
@@ -48,8 +48,10 @@
    （单文件 Canvas）        （Widgets + QtCharts）
 ```
 
-> 备选链路：STM32 切回 WiFi 版（`APP_NET_ETH=0`）经 ESP8266 连本机 mosquitto（`192.168.1.205:1883`）；
-> 或网关启用 `SERIAL_ENABLED` / `TCP_ENABLED`（9000）接收串口 / 裸 TCP JSON 行。
+> 备选链路：网关启用 `SERIAL_ENABLED` / `TCP_ENABLED`（9000）接收串口 / 裸 TCP JSON 行；
+> STM32 也可切回 WiFi 版（`APP_NET_ETH=0`）经 ESP8266 连本机 mosquitto。
+> 板载 WiFi（`wlan0`，SWT6621S）已可用并连上 `CMCC-uf39`（`192.168.1.3`，metric 600），
+> 作为 `end1`（metric 101）之外的备份出口。
 
 MQTT 报文与 STM32 固件 `app_pack.c` 一致。网口版通过 `app_config.h` 的 `APP_NET_ETH=1` 启用 LAN8720 + LwIP，
 broker/主题在 `app_secrets.h` 的 `EDGE_MQTT_*` 宏里配置；`ts` 为 UTC 秒（RTC 授时后才出现），`null` 表示该通道无效：
@@ -180,7 +182,7 @@ d:\RK3568\
 │  ├─ app\                       ← main / store / forwarder / alarm / mqtt_link / logs / bus / models
 │  ├─ web\index.html             ← Web 前端（单文件，Canvas 手绘图表）
 │  ├─ iot-gateway.service        ← 网关 systemd 单元
-│  └─ cloud-broker.conf          ← 模拟云端 broker（1884）
+│  └─ cloud-broker.conf          ← 本机模拟云端 broker（1884，备用/离线演示）
 ├─ qt-gateway\                   ← Qt 5.15 显示端（板内 qmake && make）
 │  ├─ apiclient.h/.cpp           ← HTTP 历史 + WebSocket 实时 + 断线重连 + 控制下发
 │  ├─ chartcard.h/.cpp           ← 单指标卡片：当前值 + QLineSeries + 整齐刻度
@@ -202,9 +204,10 @@ d:\RK3568\
 
 ## 9. 已知限制
 
-- K1 MINI 板载 WiFi 固件缺失（`SWT6621S_NV_SDIO.bin` 加载失败），板子当前走网线；STM32 走的是以太网直连，不依赖板载 WiFi
+- 板载 WiFi 实测可用（`wlan0` 能扫描并连上 2.4G AP）；内核里 `SEEKWAVE_NV_SWT6621S.bin` 加载失败只影响蓝牙 NV，蓝牙控制器 `hci0` 仍正常工作
 - 网口版 STM32 固件占用了 PA2，板载 RS485（KTH2-R）编译关闭，`temp_ext`/`humi_ext` 为 `null`（卡片保留，等 RS485 迁 UART4 后恢复）；`uv` 通道已从固件、网关解析、Web/Qt 界面与告警规则中彻底删除
 - 时间戳：优先用固件 `ts`（UTC 秒），缺失或与网关时钟偏差超 1 天时回退接收时间（防 RTC 未授时）
 - Qt 端尚未接实体屏（现通过 x11vnc 远程查看），EGLFS 全屏待接屏后验证
-- 云端 broker 是同机 1884 端口的模拟服务，非真实公有云
+- 北向已接真实公有云（巴法云 `mqtt.bemfa.com:9501`，主题 `DEMOTEST`）。该平台不回 PUBACK，只能用 QoS0 + `CLOUD_RATE_S` 限速，送达确认弱于本机 broker
+- STM32 的上行与下行共用 `edge/property`，broker 会把上行回环投递给设备自身，量大时可能撑爆其接收队列（建议后续拆出 `edge/cmd`）
 - 传感器未做工业级标定，数据用于功能验证
