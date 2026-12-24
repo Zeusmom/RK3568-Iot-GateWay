@@ -50,7 +50,9 @@ MQTT_PORT = _env_int("MQTT_PORT", 1883)
 MQTT_CLIENT_ID = os.getenv("MQTT_CLIENT_ID", "k1mini-gateway")
 MQTT_USER = os.getenv("MQTT_USER", "")
 MQTT_PASS = os.getenv("MQTT_PASS", "")
-MQTT_TOPIC = os.getenv("MQTT_TOPIC", "edge/property")  # 与固件 CLOUD_TOPIC_POST 对齐
+MQTT_TOPIC = os.getenv("MQTT_TOPIC", "edge/property")
+# 下行命令独立主题：避免设备订阅自身上行主题导致 broker 回环投递
+MQTT_CMD_TOPIC = os.getenv("MQTT_CMD_TOPIC", "edge/cmd")  # 与固件 CLOUD_TOPIC_POST 对齐
 MQTT_PUBLISH_S = _env_float("MQTT_PUBLISH_S", 2.0)     # 上行节流
 
 # STM32 经 ESP8266 直接把同一主题的帧发到本机 mosquitto 时，把 MQTT 也当成数据源：

@@ -44,7 +44,7 @@ class MqttLink:
         self.connected = False
         self.on_control = None      # 由 main 注入：cmd, val -> None
         self.on_sample = None       # 由 main 注入：收到设备上行帧时的回调（线程安全）
-        self.topic_down = cfg.MQTT_TOPIC
+        self.topic_down = getattr(cfg, "MQTT_CMD_TOPIC", cfg.MQTT_TOPIC)
         self.topic_up = cfg.MQTT_TOPIC
         self.topic_alarm = getattr(cfg, "ALARM_TOPIC", "edge/alarm")
 
@@ -86,8 +86,8 @@ class MqttLink:
             rc = getattr(reason_code, "value", 1)
         self.connected = rc == 0
         if self.connected:
-            client.subscribe(self.topic_down, 0)
-            print(f"[MQTT] connected, subscribe {self.topic_down}")
+            client.subscribe(self.topic_up, 0)
+            print(f"[MQTT] connected, subscribe {self.topic_up} (cmd -> {self.topic_down})")
         else:
             print(f"[MQTT] connect failed rc={rc}")
 

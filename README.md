@@ -209,5 +209,5 @@ d:\RK3568\
 - 时间戳：优先用固件 `ts`（UTC 秒），缺失或与网关时钟偏差超 1 天时回退接收时间（防 RTC 未授时）
 - Qt 端尚未接实体屏（现通过 x11vnc 远程查看），EGLFS 全屏待接屏后验证
 - 北向已接真实公有云（巴法云 `mqtt.bemfa.com:9501`，主题 `DEMOTEST`）。该平台不回 PUBACK，只能用 QoS0 + `CLOUD_RATE_S` 限速，送达确认弱于本机 broker
-- STM32 的上行与下行共用 `edge/property`，broker 会把上行回环投递给设备自身，量大时可能撑爆其接收队列（建议后续拆出 `edge/cmd`）
+- 上下行主题已拆分：设备只发布 `edge/property`、只订阅 `edge/cmd`，网关订阅上行、向 `edge/cmd` 下发，避免 broker 回环投递撑爆设备接收队列
 - 传感器未做工业级标定，数据用于功能验证
