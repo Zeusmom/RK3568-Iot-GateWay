@@ -6,6 +6,20 @@ import time
 # 固件里所有数值字段都以字符串承载，无效时为 "null"
 METRIC_KEYS = ("temp", "humi", "lux", "press", "uv", "temp_ext", "humi_ext")
 
+# 固件 RTC 未授时时 ts 缺失或明显偏离，超过该偏差一律不用设备时间
+TS_MAX_SKEW_S = 86400.0
+
+
+def _device_ts(msg):
+    """取固件上报的 ts（UTC 秒）；缺失、非法或偏离过大时返回 None。"""
+    try:
+        ts = float(msg.get("ts"))
+    except (TypeError, ValueError):
+        return None
+    if ts <= 0 or abs(ts - time.time()) > TS_MAX_SKEW_S:
+        return None
+    return ts
+
 
 def _num(value):
     """把固件的字符串数值转成 float；"null"/空/非法一律返回 None（不伪造 0）。"""
@@ -36,7 +50,9 @@ def parse_frame(payload: bytes):
     except (TypeError, ValueError):
         seq = 0
 
-    sample = {"ts": round(time.time(), 1), "seq": seq}
+    # 优先用设备时间（端到端时延可追溯），固件未授时才回退网关本地时间
+    ts = _device_ts(msg)
+    sample = {"ts": ts if ts is not None else round(time.time(), 1), "seq": seq}
     for key in METRIC_KEYS:
         sample[key] = _num(params.get(key))
     return sample

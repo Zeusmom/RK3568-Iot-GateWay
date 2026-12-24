@@ -259,7 +259,7 @@ QWidget *MainWindow::buildHomePage()
     texts->setSpacing(1);
     auto *title = new QLabel(QStringLiteral("实时数据监控"), page);
     title->setObjectName(QStringLiteral("title"));
-    auto *sub = new QLabel(QStringLiteral("STM32F407 · ESP8266 · RK3568 边缘网关 · MQTT"), page);
+    auto *sub = new QLabel(QStringLiteral("STM32F407 · 以太网直连 · RK3568 边缘网关 · MQTT"), page);
     sub->setObjectName(QStringLiteral("sub"));
     texts->addWidget(title);
     texts->addWidget(sub);
@@ -400,11 +400,11 @@ QWidget *MainWindow::buildStatusPage()
     auto *title = new QLabel(QStringLiteral("链路状态"), page);
     title->setObjectName(QStringLiteral("title"));
     lay->addWidget(title);
-    auto *sub = new QLabel(QStringLiteral("逐段判断：采集端 → WiFi → 网关 → MQTT → 云端补传 → 显示端"), page);
+    auto *sub = new QLabel(QStringLiteral("逐段判断：采集端 → 以太网 → 网关 → MQTT → 云端补传 → 显示端"), page);
     sub->setObjectName(QStringLiteral("sub"));
     lay->addWidget(sub);
 
-    const char *names[] = {"STM32 采集", "ESP8266 / WiFi", "K1 MINI 网关", "MQTT Broker",
+    const char *names[] = {"STM32 采集", "STM32 网口 / 以太网", "K1 MINI 网关", "MQTT Broker",
                            "云端补传", "浏览器 / Qt 显示端"};
     for (const char *n : names) {
         auto *frame = new QFrame(page);
@@ -702,11 +702,9 @@ void MainWindow::onStatus(const QJsonObject &st)
                                       .arg(source.isEmpty() ? QStringLiteral("--") : source)
                                       .arg(age > 1e8 ? QStringLiteral("--") : QString::number(age, 'f', 1)));
         setDot(m_segs[1].dot, fromDevice);
-        m_segs[1].detail->setText(mqtt.value(QLatin1String("connected")).toBool()
-                                      ? QStringLiteral("MQTT 已连接 %1:%2")
-                                            .arg(mqtt.value(QLatin1String("host")).toString())
-                                            .arg(mqtt.value(QLatin1String("port")).toInt())
-                                      : QStringLiteral("MQTT 未连接"));
+        m_segs[1].detail->setText(fromDevice
+                                      ? QStringLiteral("网口直连 broker · 设备在线")
+                                      : QStringLiteral("网口无设备帧"));
         setDot(m_segs[2].dot, true);
         m_segs[2].detail->setText(QStringLiteral("库中 %1 行 · 运行 %2 分钟")
                                       .arg(st.value(QLatin1String("db_rows")).toInt())

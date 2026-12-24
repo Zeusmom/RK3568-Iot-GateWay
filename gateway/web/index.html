@@ -209,7 +209,7 @@
     <div class="logo">K1</div>
     <div style="min-width:0">
       <h1>STM32 + ARM Linux 异构数据采集与监控终端</h1>
-      <p class="sub">STM32F407 采集 · ESP8266 上行 · RK3568 边缘网关 · MQTT · Web 可视化</p>
+      <p class="sub">STM32F407 采集 · 以太网直连 · RK3568 边缘网关 · MQTT · Web 可视化</p>
     </div>
   </div>
   <div class="head-right">
@@ -227,9 +227,9 @@
 </header>
 
 <section class="linkbar" id="linkbar">
-  <div class="seg" id="seg-stm32"><span class="dot"></span><span class="txt"><b>STM32 采集</b><small>USART6 · 500ms</small></span></div>
+  <div class="seg" id="seg-stm32"><span class="dot"></span><span class="txt"><b>STM32 采集</b><small>500ms 采样</small></span></div>
   <div class="arrow">→</div>
-  <div class="seg" id="seg-wifi"><span class="dot"></span><span class="txt"><b>ESP8266</b><small>WiFi 2.4G</small></span></div>
+  <div class="seg" id="seg-eth"><span class="dot"></span><span class="txt"><b>STM32 网口</b><small>以太网直连</small></span></div>
   <div class="arrow">→</div>
   <div class="seg" id="seg-gw"><span class="dot"></span><span class="txt"><b>K1 MINI 网关</b><small>RK3568 · 8000</small></span></div>
   <div class="arrow">→</div>
@@ -583,8 +583,8 @@ async function pollStatus() {
 
   // STM32 采集：最近 30s 内有来自设备的帧
   setSeg("seg-stm32", fresh && src && src !== "sim" ? "up" : "down");
-  // ESP8266：STM32 的帧正是经它上来的，同一判据
-  setSeg("seg-wifi", fresh && src === "mqtt" ? "up" : (fresh ? "up" : "down"));
+  // STM32 网口：网口版固件自己连 broker，最近 30s 有 mqtt 来源的帧即视为在线
+  setSeg("seg-eth", fresh && src === "mqtt" ? "up" : "down");
   // 网关：能响应 /api/status 就是在运行
   setSeg("seg-gw", st ? "up" : "down");
   // MQTT broker：网关的 MQTT 连接状态

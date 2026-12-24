@@ -3,6 +3,8 @@
 > 在一块 KICKPI K1 MINI（RK3568）上做的**工业边缘网关**：STM32F407 负责传感器采集与执行器控制，
 > RK3568 跑 Ubuntu 承担接入、存储、断网补传、阈值告警与可视化，同时提供 **Web** 和 **Qt** 两套界面。
 > 开发全程无屏（SSH + VNC），复用了 `D:\EveryProject\STM32F4Project\IoTEdgeGateway` 的 STM32 工程。
+> **当前接入方式**：STM32 网口版固件（`APP_NET_ETH=1`，LAN8720 + LwIP MQTT over TCP）静态 `192.168.10.2`
+> 直连 RK3568 网口A `192.168.10.1:1883`；ESP8266 WiFi（`APP_NET_ETH=0`）与串口/裸 TCP 网关数据源作为备选保留。
 
 ![深色主页](docs/screenshots/qt-q_home.png)
 
@@ -10,8 +12,8 @@
 
 | 能力 | 说明 |
 |---|---|
-| 实时采集 | 温度 / 湿度 / 光照 / 气压 / 紫外 / 外部温湿度，STM32 周期上报，周期可下发 |
-| 链路诊断 | 采集端 → WiFi → 网关 → MQTT → 云端补传 → 显示端，逐段亮灯判断 |
+| 实时采集 | 温度 / 湿度 / 光照 / 气压，STM32 周期上报，周期可下发；界面保留紫外与外部探头卡片，但网口版固件已移除 GUVA 且 RS485 编译关闭，这两路暂为 `null` |
+| 链路诊断 | 采集端 → 以太网 → 网关 → MQTT → 云端补传 → 显示端，逐段亮灯判断 |
 | 断网补传 | 采到即入库，`fwd=0` 当持久化队列；云端恢复后按行号补发，QoS1 逐条确认后置 1 |
 | 阈值告警 | 规则前端可编辑（下限/上限/启用），`hold_s` 防抖，触发与恢复都落库并发 `edge/alarm` |
 | 远程控制 | 下行 `led` / `beep` / `interval`，上报周期 1~300 秒 |
@@ -21,15 +23,14 @@
 ## 2. 系统架构
 
 ```
-       温度/湿度/光照/气压/紫外/外部探头 + LED/蜂鸣器
+       温度/湿度/光照/气压 + LED/蜂鸣器
                           │
-                  STM32F407（采集 + 执行）
-                          │ UART
-                     ESP8266（MQTT 客户端）
-                          │ WiFi 2.4G
+       STM32F407（采集 + 执行，网口版 APP_NET_ETH=1）
+                          │ RMII + LAN8720A，静态 192.168.10.2
+                          │ 以太网（MQTT over TCP :1883，B1 拨码 ON）
                           ▼
         ┌──────── mosquitto :1883 ────────┐   edge/property
-        │                                 │
+        │         RK 网口A 192.168.10.1   │
         │        RK3568 · Ubuntu 24.04    │
         │   ┌─────────────────────────┐   │
         └──▶│ 边缘网关 Python/FastAPI │   │  systemd: iot-gateway
@@ -46,17 +47,21 @@
    （单文件 Canvas）        （Widgets + QtCharts）
 ```
 
-MQTT 报文与 STM32 固件 `app_pack.c` 一致，固件侧只改了 4 个宏（broker 地址、端口、UID、主题）：
+> 备选链路：STM32 切回 WiFi 版（`APP_NET_ETH=0`）经 ESP8266 连本机 mosquitto（`192.168.1.205:1883`）；
+> 或网关启用 `SERIAL_ENABLED` / `TCP_ENABLED`（9000）接收串口 / 裸 TCP JSON 行。
+
+MQTT 报文与 STM32 固件 `app_pack.c` 一致。网口版通过 `app_config.h` 的 `APP_NET_ETH=1` 启用 LAN8720 + LwIP，
+broker/主题在 `app_secrets.h` 的 `EDGE_MQTT_*` 宏里配置；`ts` 为 UTC 秒（RTC 授时后才出现），`null` 表示该通道无效：
 
 ```json
-{"id":"<seq>","params":{"temp":"6.1","humi":"61.4","lux":"44","press":"1016.5","uv":"0.0","temp_ext":"6.8","humi_ext":"61.0"}}
+{"id":"<seq>","ts":1798008101,"params":{"temp":"6.1","humi":"61.4","lux":"44","press":"1016.5","temp_ext":"null","humi_ext":"null"}}
 ```
 
 ## 3. 界面
 
 | 页面 | 内容 |
 |---|---|
-| 主页 | 6 指标曲线，时间窗 5/30/120 分钟，Y 轴精度可调（自动/0/1/2/3 位） |
+| 主页 | 6 指标曲线（其中 `uv` / 外部探头两路当前固件不上报，卡片留空），时间窗 5/30/120 分钟，Y 轴精度可调（自动/0/1/2/3 位） |
 | 状态 | 6 段链路逐段诊断 + 汇总（库中行数、待补传、序号、周期、当前告警数） |
 | 控制 | LED 开/关、蜂鸣器、上报周期 1/5/10/30/60 秒 |
 | 事件 | 告警横幅、阈值规则编辑与保存、历史事件表 |
@@ -74,7 +79,7 @@ MQTT 报文与 STM32 固件 `app_pack.c` 一致，固件侧只改了 4 个宏（
 
 1. **无屏开发完全可行**：烧录 Linux 镜像后不接屏，用 **SSH（网口）+ 调试串口（USB-TTL，1500000 8N1）** 登录；绿灯常亮 + 蓝灯闪烁 = 系统正常；桌面用 **x11vnc** 投到电脑上。
 2. **板内编译就够**：`apt install build-essential python3` + `qmake && make`，**不需要交叉编译、不需要编 SDK**。只有要改 U-Boot / 内核 / 设备树 / 根文件系统出镜像时才需要 SDK（Ubuntu 22.04 主机，16GB+ 内存、500GB 硬盘）。
-3. **固件改动最小化**：STM32 侧只改 `app_secrets.h` 四个宏，数据走 ESP8266 → 板内 mosquitto，固件业务代码零改动。
+3. **固件形态由配置切换**：`app_config.h` 的 `APP_NET_ETH` 一个宏决定网口版（1，LwIP + LAN8720）或 WiFi 版（0，ESP8266 AT），再配 `app_secrets.h` 的 `EDGE_MQTT_*` 宏；当前用网口版直连板内 mosquitto，业务层未重写。
 
 ## 5. 快速开始
 
@@ -118,18 +123,28 @@ Qt 只做显示端，业务逻辑全在 Python 网关，避免两套实现漂移
 
 ### 5.5 接入 STM32
 
-最终采用的方案（**不是串口**）：改 STM32 工程 `app_secrets.h` 四个宏指向板子 mosquitto，
-数据经 ESP8266 上行到 `edge/property`；板内同时设 `MQTT_SOURCE_ENABLED=true`、`SIM_ENABLED=false`。
+**当前方案：网口直连（MQTT over TCP）。** RK3568 网口A 配静态 `192.168.10.1`，STM32 网口版（B1 拨码 **ON**）
+静态 `192.168.10.2`，经 LAN8720 + LwIP 直连板内 mosquitto 的 `1883` 端口，主题 `edge/property`，
+clientId `stm32-edgegw-eth`；板内同时设 `MQTT_SOURCE_ENABLED=true`、`SIM_ENABLED=false`（见 `gateway/override.conf`）。
 
 ```c
-#define MQTT_BROKER_HOST "192.168.1.205"
-#define MQTT_BROKER_PORT 1883
-#define BEMFA_UID        "stm32-edgegw"
-#define BEMFA_TOPIC      "edge/property"
+// App/Config/app_config.h
+#define APP_NET_ETH 1                      // 1=网口版，0=ESP8266 WiFi 版
+
+// App/Config/app_secrets.h
+#define EDGE_MQTT_HOST     "192.168.10.1"  // RK3568 网口A（点对点网段）
+#define EDGE_MQTT_PORT     1883
+#define EDGE_MQTT_CLIENT   "stm32-edgegw"  // 网口版实际用 stm32-edgegw-eth
+#define EDGE_MQTT_TOPIC    "edge/property"
 ```
 
-串口方案（STM32 USART6 ↔ K1 MINI UART3：PC6→Pin10、PC7←Pin8、GND↔GND）作为备选保留在
-[docs/物联网终端-移植方案.md](docs/物联网终端-移植方案.md) 第 3 节。
+网口版当前只有 AHT20/BMP280/BH1750 三路采集：RS485 因 PA2 被 ETH_MDIO 占用被编译排除，GUVA 紫外模块已移除，
+所以 `temp_ext`/`humi_ext` 上报 `null`、`uv` 字段不再出现。网口版还支持经 RK3568 的 SNTP 授时与 raw TCP OTA。
+
+备选：
+- **ESP8266 WiFi 版**：`APP_NET_ETH=0`，`EDGE_MQTT_HOST` 改成 RK3568 无线地址（如 `192.168.1.205`），B1 拨到 ESP8266 一侧；
+- **串口 / 裸 TCP**：STM32 USART6 ↔ K1 MINI UART3（PC6→Pin10、PC7←Pin8、GND↔GND）或 STM32 以太网推 JSON 行到网关 `:9000`，
+  详见 [docs/物联网终端-移植方案.md](docs/物联网终端-移植方案.md) 第 3 节与 `gateway/config.py`。
 
 ## 6. 关键技术点
 
@@ -186,7 +201,9 @@ d:\RK3568\
 
 ## 9. 已知限制
 
-- WiFi 固件缺失（`SWT6621S_NV_SDIO.bin` 加载失败），当前走网线
+- K1 MINI 板载 WiFi 固件缺失（`SWT6621S_NV_SDIO.bin` 加载失败），板子当前走网线；STM32 走的是以太网直连，不依赖板载 WiFi
+- 网口版 STM32 固件占用了 PA2，板载 RS485（KTH2-R）编译关闭，`temp_ext`/`humi_ext` 为 `null`；GUVA 已移除，`uv` 不再上报，但 Web/Qt 仍保留这两张卡片与 `uv` 告警规则，待后续清理
+- 时间戳：优先用固件 `ts`（UTC 秒），缺失或与网关时钟偏差超 1 天时回退接收时间（防 RTC 未授时）
 - Qt 端尚未接实体屏（现通过 x11vnc 远程查看），EGLFS 全屏待接屏后验证
 - 云端 broker 是同机 1884 端口的模拟服务，非真实公有云
 - 传感器未做工业级标定，数据用于功能验证

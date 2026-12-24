@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=启动监控界面
+Name[zh_CN]=启动监控界面
+Comment=Qt 数据监控终端（自动编译并后台启动）
+Exec=/home/kickpi/qt-gateway/run.sh start
+Path=/home/kickpi/qt-gateway
+Icon=utilities-system-monitor
+Terminal=true
+Categories=Utility;
