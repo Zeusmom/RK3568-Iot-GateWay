@@ -24,6 +24,9 @@ class Store:
         os.makedirs(directory, exist_ok=True)
         self.conn = sqlite3.connect(self.path, check_same_thread=False)
         self.conn.execute("PRAGMA journal_mode=WAL")
+        # 采集数据允许"掉电丢最后几行"，用 NORMAL 换吞吐：每行一次 fsync 在 eMMC 上
+        # 只能跑到 ~250 行/秒（压测实测），改后 500 行/秒仍可全量入库
+        self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.execute(
             """CREATE TABLE IF NOT EXISTS samples (
                    ts       REAL    NOT NULL,
