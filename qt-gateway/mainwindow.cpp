@@ -316,7 +316,6 @@ QWidget *MainWindow::buildHomePage()
         {"湿度", "%RH", 1, "#38bdf8", &Sample::humi},
         {"光照强度", "lx", 0, "#fbbf24", &Sample::lux},
         {"大气压", "hPa", 1, "#a78bfa", &Sample::press},
-        {"紫外线指数", "", 1, "#fb7185", &Sample::uv},
         {"外部探头", "°C", 1, "#34d399", &Sample::temp_ext},
     };
 

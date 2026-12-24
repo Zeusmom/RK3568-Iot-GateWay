@@ -27,7 +27,6 @@ def build_payload(sample: dict) -> dict:
             "temp": _fmt(sample.get("temp"), 1),
             "humi": _fmt(sample.get("humi"), 1),
             "lux": _fmt(sample.get("lux"), 0),
-            "uv": _fmt(sample.get("uv"), 1),
             "press": _fmt(sample.get("press"), 1),
             "temp_ext": _fmt(sample.get("temp_ext"), 1),
             "humi_ext": _fmt(sample.get("humi_ext"), 1),

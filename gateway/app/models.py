@@ -4,7 +4,8 @@ import json
 import time
 
 # 固件里所有数值字段都以字符串承载，无效时为 "null"
-METRIC_KEYS = ("temp", "humi", "lux", "press", "uv", "temp_ext", "humi_ext")
+# 紫外（uv）通道已在 STM32 网口版移除，不再解析
+METRIC_KEYS = ("temp", "humi", "lux", "press", "temp_ext", "humi_ext")
 
 # 固件 RTC 未授时时 ts 缺失或明显偏离，超过该偏差一律不用设备时间
 TS_MAX_SKEW_S = 86400.0

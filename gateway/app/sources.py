@@ -36,7 +36,6 @@ class _SimState:
         self.temp = 25.4
         self.humi = 56.0
         self.lux = 320.0
-        self.uv = 1.2
         self.press = 1013.2
         self.temp_ext = 26.6
         self.humi_ext = 68.7
@@ -47,7 +46,6 @@ class _SimState:
         self.temp = min(45.0, max(5.0, self.temp + random.uniform(-0.15, 0.15)))
         self.humi = min(95.0, max(20.0, self.humi + random.uniform(-0.4, 0.4)))
         self.lux = min(2000.0, max(0.0, self.lux + random.uniform(-18, 18)))
-        self.uv = min(11.0, max(0.0, self.uv + random.uniform(-0.08, 0.08)))
         self.press = min(1060.0, max(960.0, self.press + random.uniform(-0.3, 0.3)))
         self.temp_ext = min(60.0, max(0.0, self.temp_ext + random.uniform(-0.2, 0.2)))
         self.humi_ext = min(100.0, max(0.0, self.humi_ext + random.uniform(-0.5, 0.5)))
@@ -57,7 +55,6 @@ class _SimState:
             "temp": round(self.temp, 1),
             "humi": round(self.humi, 1),
             "lux": round(self.lux, 0),
-            "uv": round(self.uv, 1),
             "press": round(self.press, 1),
             "temp_ext": round(self.temp_ext, 1),
             "humi_ext": round(self.humi_ext, 1),

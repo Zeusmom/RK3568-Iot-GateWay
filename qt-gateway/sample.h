@@ -15,7 +15,6 @@ struct Sample {
     double humi = NAN;
     double lux = NAN;
     double press = NAN;
-    double uv = NAN;
     double temp_ext = NAN;
     double humi_ext = NAN;
 
@@ -34,7 +33,6 @@ struct Sample {
         s.humi = num(o, "humi");
         s.lux = num(o, "lux");
         s.press = num(o, "press");
-        s.uv = num(o, "uv");
         s.temp_ext = num(o, "temp_ext");
         s.humi_ext = num(o, "humi_ext");
         return s;

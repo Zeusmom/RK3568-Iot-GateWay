@@ -23,7 +23,6 @@ DEFAULT_RULES = {
         {"key": "humi",     "label": "湿度",     "unit": "%RH", "dec": 1, "lo": 5,    "hi": 95,   "enabled": True},
         {"key": "lux",      "label": "光照",     "unit": "lx",  "dec": 0, "lo": 2,    "hi": None, "enabled": True},
         {"key": "press",    "label": "气压",     "unit": "hPa", "dec": 1, "lo": 950,  "hi": 1050, "enabled": True},
-        {"key": "uv",       "label": "紫外线",   "unit": "",    "dec": 1, "lo": None, "hi": 10,   "enabled": True},
         {"key": "temp_ext", "label": "外部温度", "unit": "°C",  "dec": 1, "lo": 0,    "hi": 40,   "enabled": True},
         {"key": "humi_ext", "label": "外部湿度", "unit": "%RH", "dec": 1, "lo": 5,    "hi": 95,   "enabled": True},
     ],
@@ -50,10 +49,15 @@ class AlarmEngine:
                 data = json.load(fh)
             rules = data.get("rules")
             if isinstance(rules, list) and rules:
+                # 丢弃默认规则里已不存在的通道（如已移除的 uv），并回写清理后的文件
+                known = {r["key"] for r in DEFAULT_RULES["rules"]}
+                kept = [r for r in rules if r.get("key") in known]
                 self.cfg = {
                     "hold_s": float(data.get("hold_s", 5)),
-                    "rules": rules,
+                    "rules": kept or [dict(r) for r in DEFAULT_RULES["rules"]],
                 }
+                if len(kept) != len(rules):
+                    self.save()
                 return
         except FileNotFoundError:
             pass
