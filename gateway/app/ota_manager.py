@@ -12,6 +12,7 @@ import socket
 import threading
 import time
 import zlib
+import struct
 
 
 class OtaManager:
@@ -108,11 +109,12 @@ class OtaManager:
         crc = zlib.crc32(data) & 0xffffffff
         job = {"version": version, "cmd_id": cmd_id, "status": "waiting_device",
                "size": len(data), "sent": 0, "crc32": f"0x{crc:08X}",
-               "started_ts": time.time(), "error": ""}
+               "started_ts": time.time(), "error": "", "protocol": "chunk1"}
         with self.lock:
             self.job = job
-        body = {"cmd_id": cmd_id, "cmd": "ota", "host": self.cfg.CLOUD_OTA_HOST,
-                "port": self.cfg.CLOUD_OTA_PORT, "size": len(data), "crc": f"0x{crc:08X}"}
+        body = {"cmd_id": cmd_id, "cmd": "ota", "proto": "chunk1",
+                "host": self.cfg.CLOUD_OTA_HOST, "port": self.cfg.CLOUD_OTA_PORT,
+                "size": len(data), "crc": f"0x{crc:08X}"}
         if not publish(body):
             job["status"] = "publish_failed"
             job["error"] = "edge/cmd publish failed"
@@ -132,16 +134,34 @@ class OtaManager:
             server.bind(("0.0.0.0", self.cfg.CLOUD_OTA_PORT))
             server.listen(1)
             ready.set()
-            server.settimeout(90)
+            server.settimeout(180)
             conn, _ = server.accept()
             with conn:
                 job["status"] = "sending"
-                for pos in range(0, len(data), 4096):
-                    conn.sendall(data[pos:pos + 4096])
-                    job["sent"] = min(pos + 4096, len(data))
+                conn.settimeout(30)
+                for seq, pos in enumerate(range(0, len(data), 4096)):
+                    block = data[pos:pos + 4096]
+                    header = struct.pack("<IIIHH", 0x4F544133, seq, pos, len(block), 0)
+                    frame_crc = zlib.crc32(header)
+                    frame_crc = zlib.crc32(block, frame_crc) & 0xffffffff
+                    frame = header + block + struct.pack("<I", frame_crc)
+                    acknowledged = False
+                    for attempt in range(3):
+                        conn.sendall(frame)
+                        ack = self._recv_exact(conn, 16)
+                        if len(ack) != 16:
+                            continue
+                        magic, ack_seq, next_pos, status = struct.unpack("<IIII", ack)
+                        if magic == 0x4F544134 and ack_seq == seq and status == 0 and next_pos == pos + len(block):
+                            acknowledged = True
+                            break
+                    if not acknowledged:
+                        raise RuntimeError(f"device chunk ACK failed seq={seq} offset={pos}")
+                    job["sent"] = pos + len(block)
+                    job["last_ack"] = seq
                 job["status"] = "sent"
             job["finished_ts"] = time.time()
-            job["result"] = "device must reboot and Bootloader must report DONE"
+            job["result"] = "all chunks acknowledged; device will reboot and Bootloader will apply"
         except Exception as exc:
             ready.set()
             job["status"] = "failed"
@@ -151,6 +171,16 @@ class OtaManager:
             with self.lock:
                 self.history.append(dict(job, action="ota"))
                 self._save_history()
+
+    @staticmethod
+    def _recv_exact(conn, size):
+        data = bytearray()
+        while len(data) < size:
+            block = conn.recv(size - len(data))
+            if not block:
+                break
+            data.extend(block)
+        return bytes(data)
 
     def snapshot(self):
         with self.lock:
