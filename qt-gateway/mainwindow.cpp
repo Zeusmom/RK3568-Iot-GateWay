@@ -64,6 +64,7 @@ QString styleSheetFor(bool dark)
     const Pal &p = dark ? kDark : kLight;
     QString css = QStringLiteral(
         "QMainWindow, QWidget#root { background:@bg; }"
+        "QLabel { color:@text; }"
         "QWidget#side { background:@side; border-right:1px solid @line; }"
         "QListWidget#nav { background:transparent; border:none; outline:none; color:@dim;"
         "  font-size:14px; }"
@@ -96,6 +97,9 @@ QString styleSheetFor(bool dark)
         "QLineEdit, QSpinBox { background:@panel2; color:@text; border:1px solid @line;"
         "  border-radius:6px; padding:4px 7px; font-size:12px; }"
         "QCheckBox { color:@dim; font-size:12px; }"
+        "QProgressBar { background:@panel2; color:@text; border:1px solid @line;"
+        "  border-radius:4px; text-align:center; }"
+        "QProgressBar::chunk { background:@accent; border-radius:3px; }"
         "QLabel#banner { color:@ok; background:@bannerBg;"
         "  border:1px solid @bannerLine; border-radius:10px; padding:8px 12px; font-size:13px; }");
     css.replace(QLatin1String("@bannerBg"),
@@ -431,8 +435,6 @@ QWidget *MainWindow::buildDevicePage()
         if (i==3 || i==4) {
             auto *bar = new QProgressBar(box);
             bar->setFixedWidth(155);
-            bar->setStyleSheet("QProgressBar {border:1px solid #63748a;border-radius:4px;text-align:center;}"
-                               "QProgressBar::chunk {background:#149b98;border-radius:3px;}");
             line->addWidget(bar);
             (i==3 ? m_heap : m_lv) = bar;
         }

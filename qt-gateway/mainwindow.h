@@ -105,7 +105,7 @@ private:
     int m_windowMin = 30;
     int m_divisions = 4;        // Y 轴目标格数：4 自动 / 8 细 / 6 中 / 2 粗
     bool m_wsOnline = false;
-    bool m_dark = true;         // 主题：true 深色 / false 浅色
+    bool m_dark = false;        // 主题：true 深色 / false 浅色；首次启动默认浅色
 
     QVector<QLabel *> m_sysValues;   // 系统页：CPU/内存/磁盘/温度/时长/负载
     QVector<QLabel *> m_sysHints;
