@@ -165,6 +165,8 @@
   .healthcard h3 { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
   .healthrow { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
   .healthrow b { font-variant-numeric: tabular-nums; }
+  .healthrow progress { width: 100%; accent-color: var(--ok); }
+  .head-right, .tabs { flex-wrap: wrap; }
   .health-ok { color: var(--ok); } .health-warn { color: var(--warn); } .health-bad { color: var(--bad); }
 
   /* ---------------- 告警横幅 / 事件页 ---------------- */
@@ -595,13 +597,11 @@ async function pollStatus() {
     status = null;
   }
   const st = status;
-  const age = st ? st.last_age_s : null;
-  const fresh = age !== null && age !== undefined && age < 30;
+  const fresh = st && st.online;
   const src = st ? st.source : null;
 
-  // STM32 采集：最近 30s 内有来自设备的帧
+  // 统一使用网关动态超时判定
   setSeg("seg-stm32", fresh && src && src !== "sim" ? "up" : "down");
-  // STM32 网口：网口版固件自己连 broker，最近 30s 有 mqtt 来源的帧即视为在线
   setSeg("seg-eth", fresh && src === "mqtt" ? "up" : "down");
   // 网关：能响应 /api/status 就是在运行
   setSeg("seg-gw", st ? "up" : "down");
@@ -748,21 +748,57 @@ function healthCard(title, rows) {
     rows.map((r) => '<div class="healthrow"><span>' + r[0] + '</span><b class="' +
       (r[2] || '') + '">' + r[1] + '</b></div>').join("") + '</div>';
 }
+function deviceCards(device) {
+  const d = device && device.data;
+  if (!d || !device.fresh) return healthCard("STM32F407", [
+    ["诊断状态", d ? "已过期 · " + healthValue(device.age_s, " 秒前") : "等待首帧", "health-warn"]
+  ]);
+  const age = Math.floor(device.age_s);
+  const up = d.uptime_s;
+  const mem = (name, total, free) => {
+    if (!total) return [[name, "--"]];
+    const pct = Math.round((total-free)*100/total);
+    return [[name, pct + "% 已用"], ['<progress max="100" value="'+pct+'"></progress>', ""],
+            ["剩余", healthValue(free) + " / " + healthValue(total, " B")]];
+  };
+  return healthCard("STM32F407 · 设备健康", [
+    ["诊断帧", "● 在线 · " + age + " 秒前", "health-ok"],
+    ["固件", healthValue(d.fw)],
+    ["运行", Math.floor(up/86400)+"天 "+Math.floor(up/3600)%24+"时 "+Math.floor(up/60)%60+"分 "+up%60+"秒"],
+    ["上次复位", healthValue(d.reset)],
+    ["成功重连", healthValue(d.reconnects, " 次")],
+    ["SNTP", d.sync_ok < 0 ? "未尝试" : d.sync_ok ? "成功" : "失败", d.sync_ok===1 ? "health-ok":"health-warn"],
+    ["最近授时", d.sync_age_s < 0 ? "--" : healthValue(d.sync_age_s + age, " 秒前")]
+  ]) + healthCard("内存", [
+    ...mem("FreeRTOS", d.heap_total, d.heap_free),
+    ["历史最低剩余", healthValue(d.heap_min, " B")],
+    ...mem("LVGL", d.lv_total, d.lv_free)
+  ]) + healthCard("任务栈最小余量 · 1 字 = 4 B",
+    ["key","sensor","cloud","gui","wdg"].map(k => [k, healthValue(d.stack_words[k], " 字")])
+  ) + healthCard("传感器与 Flash", [
+    ...["aht20","bmp280","bh1750"].map(k => [k.toUpperCase(), d[k]<0 ? "未知" : d[k] ? "● 正常":"● 采样失败",
+      d[k]<0 ? "health-warn" : d[k] ? "health-ok":"health-bad"]),
+    ["W25Q128", healthValue(d.cache) + " / " + healthValue(d.capacity, " 条")],
+    ["丢弃", healthValue(d.dropped, " 条")]
+  ]);
+}
 async function loadHealth() {
   try {
-    const j = await (await fetch("/api/health")).json();
+    const r = await fetch("/api/health", {cache:"no-store", signal:AbortSignal.timeout(4500)});
+    if (!r.ok) throw Error(r.status);
+    const j = await r.json();
     const l = j.link || {};
     const d = j.diagnostics || {};
     const f = d.forward || {};
     const online = l.online;
     document.getElementById("healthGrid").innerHTML =
-      healthCard("设备链路", [
+      deviceCards(j.device) + healthCard("采样链路", [
         ["状态", online ? "在线" : (d.device_seen ? "离线" : "尚未收到数据"),
           online ? "health-ok" : "health-bad"],
         ["最近帧", healthValue(l.last_age_s, " 秒"), online ? "health-ok" : "health-warn"],
         ["实际周期", healthValue(l.report_interval_s, " 秒")],
         ["离线阈值", healthValue(l.offline_timeout_s, " 秒")],
-        ["阈值来源", l.interval_source === "observed" ? "最近帧推算" : "配置默认"]
+        ["周期来源", ({observed:"最近帧推算",device:"设备诊断",ack:"设备确认"})[l.interval_source] || "配置默认"]
       ]) +
       healthCard("MQTT 与数据源", [
         ["数据源", healthValue(d.device_source)],

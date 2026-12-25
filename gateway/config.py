@@ -54,6 +54,7 @@ MQTT_TOPIC = os.getenv("MQTT_TOPIC", "edge/property")
 # 下行命令独立主题：避免设备订阅自身上行主题导致 broker 回环投递
 MQTT_CMD_TOPIC = os.getenv("MQTT_CMD_TOPIC", "edge/cmd")  # 与固件 CLOUD_TOPIC_POST 对齐
 MQTT_ACK_TOPIC = os.getenv("MQTT_ACK_TOPIC", "edge/ack")
+MQTT_DIAG_TOPIC = os.getenv("MQTT_DIAG_TOPIC", "edge/diag")
 MQTT_PUBLISH_S = _env_float("MQTT_PUBLISH_S", 2.0)     # 上行节流
 
 # STM32 经 ESP8266 直接把同一主题的帧发到本机 mosquitto 时，把 MQTT 也当成数据源：

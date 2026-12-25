@@ -11,6 +11,38 @@ from app.bus import Bus
 
 
 class ReplayTest(unittest.IsolatedAsyncioTestCase):
+    def test_diag_is_separate_and_expires(self):
+        link = main.MqttLink(main.config)
+        link.on_diag = main._receive_diag
+        link.on_sample = Mock()
+        bus = Bus(10, 30)
+        data = dict(fw="v0.9", reset="software", uptime_s=45, interval=60,
+                    heap_total=32768, heap_free=14752, heap_min=13520,
+                    lv_total=65536, lv_free=23824, cache=0, capacity=16384,
+                    dropped=0, reconnects=0, sync_ok=1, sync_age_s=10,
+                    aht20=0, bmp280=1, bh1750=1,
+                    stack_words=dict(key=362, sensor=322, gui=1538, cloud=786, wdg=233))
+
+        def send(body, retain=False):
+            link._on_message(None, None, SimpleNamespace(topic=link.topic_diag,
+                payload=json.dumps(body).encode(), retain=retain))
+
+        with patch.multiple(main, bus=bus, device_diag=None, state={}, store=Mock(),
+                            forwarder=Mock()), patch("time.monotonic", return_value=100) as clock:
+            send(data, True)
+            send(dict(data, heap_free=65536))
+            self.assertIsNone(main.api_health()["device"]["data"])
+            send(data)
+            self.assertTrue(main.api_status()["device"]["fresh"])
+            self.assertEqual(main.api_health()["device"]["data"]["aht20"], 0)
+            bus.set_report_interval(5)
+            self.assertEqual(bus.offline_timeout(), 160)
+            self.assertEqual(bus.last_rx, 0)
+            link.on_sample.assert_not_called()
+            clock.return_value = 135
+            send({"params": {}})
+            self.assertFalse(main.api_health()["device"]["fresh"])
+
     def test_observed_interval_expands_offline_timeout(self):
         bus = Bus(10, 30)
         self.assertEqual(bus.offline_timeout(), 30)

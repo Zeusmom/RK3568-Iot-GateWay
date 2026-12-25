@@ -15,6 +15,7 @@ class QLabel;
 class QLineEdit;
 class QListWidget;
 class QPushButton;
+class QProgressBar;
 class QSpinBox;
 class QStackedWidget;
 class QTableWidget;
@@ -22,7 +23,7 @@ class QTimer;
 class QVBoxLayout;
 
 /**
- * 左侧导航 + 五个页面：
+ * 左侧导航 + 六个页面：
  *   主页  数据曲线（温度/湿度/光照/气压/外部探头 + 时间窗 + Y 轴步长）
  *   状态  链路逐段监控（STM32 → 网口 → 网关 → MQTT → 云端 → 浏览器）
  *   控制  向下位机下发 LED / 蜂鸣器 / 上报周期
@@ -54,6 +55,12 @@ private:
     QWidget *buildControlPage();
     QWidget *buildEventPage();
     QWidget *buildSystemPage();
+    QWidget *buildDevicePage();
+    void updateDevice(const QJsonObject &device);
+    QVector<QLabel *> m_deviceRows;
+    QProgressBar *m_heap = nullptr;
+    QProgressBar *m_lv = nullptr;
+    QTimer *m_deviceTimeout = nullptr;
 
     void setWindowMinutes(int minutes);
     void setDivisions(int n);

@@ -44,6 +44,8 @@ class MqttLink:
         self.connected = False
         self.on_control = None      # 由 main 注入：cmd, val -> None
         self.on_ack = None
+        self.on_diag = None
+        self.topic_diag = cfg.MQTT_DIAG_TOPIC
         self.on_sample = None       # 由 main 注入：收到设备上行帧时的回调（线程安全）
         self.topic_down = getattr(cfg, "MQTT_CMD_TOPIC", cfg.MQTT_TOPIC)
         self.topic_ack = getattr(cfg, "MQTT_ACK_TOPIC", "edge/ack")
@@ -90,6 +92,7 @@ class MqttLink:
         if self.connected:
             client.subscribe(self.topic_up, 0)
             client.subscribe(self.topic_ack, 1)
+            client.subscribe(self.topic_diag, 0)
             print(f"[MQTT] connected, subscribe {self.topic_up}/{self.topic_ack} (cmd -> {self.topic_down})")
         else:
             print(f"[MQTT] connect failed rc={rc}")
@@ -104,6 +107,10 @@ class MqttLink:
         except (json.JSONDecodeError, UnicodeDecodeError):
             return
         if not isinstance(body, dict):
+            return
+        if msg.topic == self.topic_diag:
+            if self.on_diag and not getattr(msg, "retain", False):
+                self.on_diag(body)
             return
         if msg.topic == self.topic_ack:
             if self.on_ack is not None:

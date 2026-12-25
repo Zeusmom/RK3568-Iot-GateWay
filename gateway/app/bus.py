@@ -10,7 +10,8 @@ class Bus:
         self.last_rx = 0.0
         self.offline_sec = float(offline_sec)
         self.report_interval = None
-        self.interval_updated_at = 0.0
+        self.interval_source = "configured"
+        self.interval_updated_at = None
         self.clients = set()      # 已连接的 WebSocket
         self.listeners = []       # 同步回调：store.insert、mqtt.publish_up
 
@@ -20,11 +21,16 @@ class Bus:
     def online(self) -> bool:
         return (time.time() - self.last_rx) < self.offline_timeout()
 
-    def set_report_interval(self, seconds: float):
+    def set_report_interval(self, seconds: float, source="observed"):
         """记录设备实际上报周期，避免长周期设备被固定阈值误判离线。"""
-        if 1.0 <= float(seconds) <= 600.0:
+        if (source == "observed" and self.interval_source != "observed"
+                and self.interval_updated_at is not None
+                and time.monotonic() - self.interval_updated_at < self.offline_timeout()):
+            return
+        if 1.0 <= float(seconds) <= 300.0:
             self.report_interval = float(seconds)
-            self.interval_updated_at = time.time()
+            self.interval_source = source
+            self.interval_updated_at = time.monotonic()
 
     def offline_timeout(self) -> float:
         if self.report_interval is None:
@@ -41,7 +47,7 @@ class Bus:
             "report_interval_s": None if self.report_interval is None
                 else round(self.report_interval, 1),
             "offline_timeout_s": round(timeout, 1),
-            "interval_source": "observed" if self.report_interval is not None else "configured",
+            "interval_source": self.interval_source,
         }
 
     def latest(self):

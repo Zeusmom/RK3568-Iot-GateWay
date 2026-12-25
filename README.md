@@ -16,7 +16,8 @@
 | 链路诊断 | 采集端 → 以太网 → 网关 → MQTT → 云端补传 → 显示端，逐段亮灯判断；设备诊断页显示实际周期、最近帧年龄和动态离线阈值 |
 | 断网补传 | 采到即入库，`fwd=0` 当持久化队列；云端恢复后按行号补发。本机 broker 走 QoS1 逐条确认，公有云（巴法云不回 PUBACK）走 QoS0 + 限速 |
 | 阈值告警 | 规则前端可编辑（下限/上限/启用），`hold_s` 防抖，触发与恢复都落库并发 `edge/alarm` |
-| 链路事件 | 超过 `OFFLINE_SEC`（默认 30s）无帧判定离线，写一条 `link` 离线事件；恢复上报再写一条并带离线时长，同样发 `edge/alarm` |
+| 链路事件 | 超过动态阈值（最低默认 30s）无采样帧判定离线，写一条 `link` 离线事件；恢复上报再写一条并带离线时长，同样发 `edge/alarm` |
+| 设备诊断 | Web 和板上 Qt 的「设备诊断」展示 STM32 运行时间、复位原因、FreeRTOS/LVGL 堆、任务栈高水位、W25Q、MQTT、SNTP 和传感器状态 |
 | 远程控制 | 下行 `led` / `beep` / `interval`，通过 `cmd_id` + `edge/ack` 确认执行和实际状态；上报周期 1~300 秒 |
 | 页面看日志 | 通过 `journalctl` 读网关 / mosquitto / 云端 broker 日志，不依赖 SSH |
 | 双出口 failover | 有线 `end1` 优先、板载 WiFi `wlan0` 兜底：网线插拔自动重连，有线「假在线」（carrier 正常但 ping 不到网关）自动降级到 WiFi，恢复后自动回切；出口实时显示在状态页 |
@@ -67,7 +68,14 @@ broker/主题在 `app_secrets.h` 的 `EDGE_MQTT_*` 宏里配置；`ts` 为 UTC �
 `GET /api/commands` 可查等待确认、超时和最近结果。需在 Mosquitto ACL 允许设备账号写 `edge/ack`、
 网关账号读 `edge/ack` 后再启用此版本；旧的不带 `cmd_id` 命令仍兼容，但不会回 ACK。
 
-网关根据连续实时帧推算设备实际上报周期，离线阈值为
+网口固件通过 `edge/diag` 每 10 秒发布一份 QoS0 非保留快照。Mosquitto ACL 中
+`user stm32` 下增加 `topic write edge/diag`，`user gateway` 下增加 `topic read edge/diag`。
+`/api/status` 和 `/api/health` 的 `device` 返回 `data`、`age_s`、`fresh`。
+35 秒无更新时快照过期。内存单位为字节，栈最小剩余量单位为 32 位字；
+传感器与授时状态 1/0/-1 表示成功/失败/未知，重连只计首次连接后的成功次数。
+诊断帧不入采样库、不触发阈值告警、不刷新采样时间。
+
+网关优先使用诊断帧和 ACK 的周期，缺失时根据连续实时帧推算，离线阈值为
 `max(OFFLINE_SEC, 实际周期 × 2.5 + 10 秒)`，避免把 60 秒等长周期误判为离线。
 `/api/health` 和 Web 的“设备诊断”页会显示该阈值；补传帧不会参与周期和在线判定。
 

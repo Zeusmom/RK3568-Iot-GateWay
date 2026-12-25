@@ -49,6 +49,46 @@ command_lock = threading.Lock()
 next_cmd_id = 1
 pending_commands = {}
 command_results = []
+device_diag = None
+
+
+def _receive_diag(data):
+    """paho 回调：仅保存完整的设备快照，不走采样总线。"""
+    global device_diag
+    def uint(v):
+        return type(v) is int and 0 <= v <= 0xffffffff
+
+    fields = "uptime_s interval heap_total heap_free heap_min lv_total lv_free cache capacity dropped reconnects"
+    if not all(uint(data.get(k)) for k in fields.split()):
+        return
+    if not (1 <= data["interval"] <= 300 and data["heap_total"] > 0
+            and data["heap_free"] <= data["heap_total"] and data["lv_free"] <= data["lv_total"]
+            and 0 < data["capacity"] and data["cache"] <= data["capacity"]):
+        return
+    if not all(isinstance(data.get(k), str) and 0 < len(data[k]) <= 48 for k in ("fw", "reset")):
+        return
+    stacks = data.get("stack_words")
+    if not isinstance(stacks, dict) or not all(uint(stacks.get(k)) for k in ("key","sensor","cloud","gui","wdg")):
+        return
+    if not all(type(data.get(k)) is int and data[k] in (-1, 0, 1)
+               for k in ("aht20", "bmp280", "bh1750", "sync_ok")):
+        return
+    if not (uint(data.get("sync_age_s")) or data.get("sync_age_s") == -1):
+        return
+    with command_lock:
+        device_diag = (time.monotonic(), data)
+        bus.set_report_interval(data["interval"], "device")
+        state["interval"] = data["interval"]
+
+
+def _device_snapshot():
+    with command_lock:
+        snapshot = device_diag
+    if snapshot is None:
+        return {"fresh": False, "age_s": None, "data": None}
+    received, data = snapshot
+    age = time.monotonic() - received
+    return {"fresh": age < 35, "age_s": round(age, 1), "data": data}
 
 # 出口状态由 tools/net-failover.sh 每 10s 写入 /run；没装该服务时返回 None，前端按「未知」处理
 NET_STATE_FILE = os.environ.get("NET_STATE_FILE", "/run/edge-net-failover.json")
@@ -179,15 +219,17 @@ async def lifespan(app):
         # 用相邻帧间隔反推真实上报周期（比配置值更可信，STM32 侧可远程改）
         ts = sample.get("ts") or time.time()
         prev = last_frame["ts"]
-        if prev and 1.0 <= ts - prev <= 600.0:
+        if prev and 1.0 <= ts - prev <= 300.0 and bus.online():
             observed_interval = ts - prev
-            state["interval"] = int(round(observed_interval))
-            bus.set_report_interval(observed_interval)
+            with command_lock:
+                bus.set_report_interval(observed_interval)
+                state["interval"] = round(bus.report_interval)
         last_frame["ts"] = ts
         # paho 在自己的线程回调，这里切回事件循环再进总线
         asyncio.run_coroutine_threadsafe(bus.publish(sample), loop)
 
     mqtt_link.on_sample = _ingest
+    mqtt_link.on_diag = _receive_diag
     mqtt_link.on_control = _apply_control
 
     def _command_ack(body):
@@ -206,7 +248,7 @@ async def lifespan(app):
                 state.update(body["state"])
                 if body["state"].get("interval") is not None:
                     try:
-                        bus.set_report_interval(float(body["state"]["interval"]))
+                        bus.set_report_interval(float(body["state"]["interval"]), "ack")
                     except (TypeError, ValueError):
                         pass
             if pending is not None:
@@ -289,6 +331,7 @@ def api_health():
         },
         "db_rows": store.count(),
         "memory_points": len(bus.samples),
+        "device": _device_snapshot(),
         "link": link,
         "diagnostics": {
             "device_seen": bus.last_rx > 0,
@@ -335,6 +378,7 @@ def api_status():
         "forward": forwarder.stats(),
         "alarm": alarm.brief(),
         "net": _net_brief(),
+        "device": _device_snapshot(),
         "state": state,
         "commands": _command_snapshot(),
     }

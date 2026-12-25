@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QFrame>
 #include <QGridLayout>
+#include <QProgressBar>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QJsonArray>
@@ -163,6 +164,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_stack->addWidget(buildControlPage());
     m_stack->addWidget(buildEventPage());
     m_stack->addWidget(buildSystemPage());
+    m_stack->addWidget(buildDevicePage());
     lay->addWidget(m_stack, 1);
 
     setCentralWidget(root);
@@ -218,6 +220,7 @@ QWidget *MainWindow::buildSidebar()
     m_nav->addItem(QStringLiteral("控制"));
     m_nav->addItem(QStringLiteral("事件"));
     m_nav->addItem(QStringLiteral("系统"));
+    m_nav->addItem(QStringLiteral("设备诊断"));
     m_nav->setCurrentRow(0);
     lay->addWidget(m_nav, 1);
     connect(m_nav, &QListWidget::currentRowChanged, this, &MainWindow::onNavChanged);
@@ -239,7 +242,7 @@ QWidget *MainWindow::buildSidebar()
 void MainWindow::onNavChanged(int index)
 {
     m_stack->setCurrentIndex(index);
-    if (index == 1 || index == 2)
+    if (index == 1 || index == 2 || index == 5)
         m_api->requestStatus();
     if (index == 3) {
         m_api->requestAlarm();
@@ -404,6 +407,94 @@ void MainWindow::applyTheme()
     }
     // 横轴刻度文字跟着换色后需要重绘
     update();
+}
+
+QWidget *MainWindow::buildDevicePage()
+{
+    auto *page = new QWidget(this);
+    auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(18,16,18,16);
+    auto *title = new QLabel(QStringLiteral("STM32F407 · 设备健康状态"), page);
+    title->setObjectName("title");
+    layout->addWidget(title);
+    const char *names[] = {"诊断帧", "固件 / 运行时间", "上次复位", "FreeRTOS 堆", "LVGL 堆",
+                           "任务栈最小余量（字）", "W25Q128 缓存", "MQTT 成功重连", "SNTP 授时",
+                           "AHT20 温湿度", "BMP280 气压", "BH1750 光照"};
+    for (int i=0; i<12; ++i) {
+        auto *box = new QFrame(page);
+        box->setObjectName("seg");
+        auto *line = new QHBoxLayout(box);
+        line->setContentsMargins(12,5,12,5);
+        auto *name = new QLabel(QString::fromUtf8(names[i]), box);
+        name->setFixedWidth(165);
+        line->addWidget(name);
+        if (i==3 || i==4) {
+            auto *bar = new QProgressBar(box);
+            bar->setFixedWidth(155);
+            bar->setStyleSheet("QProgressBar {border:1px solid #63748a;border-radius:4px;text-align:center;}"
+                               "QProgressBar::chunk {background:#149b98;border-radius:3px;}");
+            line->addWidget(bar);
+            (i==3 ? m_heap : m_lv) = bar;
+        }
+        auto *value = new QLabel("--", box);
+        value->setTextFormat(Qt::PlainText);
+        line->addWidget(value, 1);
+        m_deviceRows.append(value);
+        layout->addWidget(box);
+    }
+    m_deviceTimeout = new QTimer(page);
+    m_deviceTimeout->setSingleShot(true);
+    connect(m_deviceTimeout, &QTimer::timeout, this, [this](){
+        updateDevice({});
+        m_deviceRows[0]->setText(QStringLiteral("网关状态读取超时"));
+    });
+    m_deviceTimeout->start(8000);
+    return page;
+}
+
+void MainWindow::updateDevice(const QJsonObject &device)
+{
+    const auto d = device.value("data").toObject();
+    const auto age = device.value("age_s").toDouble();
+    const bool fresh = device.value("fresh").toBool() && !d.isEmpty();
+    m_deviceRows[0]->setText(d.isEmpty() ? QStringLiteral("等待首帧") :
+        QStringLiteral("%1 · %2 秒前").arg(fresh ? QStringLiteral("● 在线") : QStringLiteral("诊断已过期")).arg(age));
+    if (!fresh) {
+        for (int i=1; i<m_deviceRows.size(); ++i) m_deviceRows[i]->setText("--");
+        m_heap->reset();
+        m_lv->reset();
+        return;
+    }
+    const auto up = qint64(d.value("uptime_s").toDouble());
+    m_deviceRows[1]->setText(QStringLiteral("%1  ·  %2 天 %3 时 %4 分 %5 秒")
+        .arg(d.value("fw").toString()).arg(up/86400).arg(up/3600%24).arg(up/60%60).arg(up%60));
+    m_deviceRows[2]->setText(d.value("reset").toString());
+    auto memory = [&](int row, QProgressBar *bar, int total, int avail) {
+        if (!total) { bar->reset(); m_deviceRows[row]->setText("--"); return; }
+        bar->setValue(qRound(100.0*(total-avail)/total));
+        QString text = QStringLiteral("剩余 %1 / %2 B").arg(avail).arg(total);
+        if (row==3) text += QStringLiteral(" · 最低 %1 B").arg(d.value("heap_min").toInt());
+        m_deviceRows[row]->setText(text);
+    };
+    memory(3,m_heap,d.value("heap_total").toInt(),d.value("heap_free").toInt());
+    memory(4,m_lv,d.value("lv_total").toInt(),d.value("lv_free").toInt());
+    const auto stack = d.value("stack_words").toObject();
+    QStringList words;
+    for (const auto &key : stack.keys()) words << key + " " + QString::number(stack.value(key).toInt());
+    m_deviceRows[5]->setText(words.join("   "));
+    m_deviceRows[6]->setText(QStringLiteral("%1 / %2 条 · 丢弃 %3 条").arg(d.value("cache").toInt())
+        .arg(d.value("capacity").toInt()).arg(d.value("dropped").toDouble()));
+    m_deviceRows[7]->setText(QString::number(d.value("reconnects").toDouble()));
+    int sync = d.value("sync_ok").toInt(), last = d.value("sync_age_s").toInt();
+    QString syncText = sync < 0 ? QStringLiteral("未尝试") : sync ? QStringLiteral("成功") : QStringLiteral("失败");
+    if (last >= 0) syncText += QStringLiteral(" · 上次成功在 %1 秒前").arg(last+int(age));
+    m_deviceRows[8]->setText(syncText);
+    const char *keys[] = {"aht20","bmp280","bh1750"};
+    for (int i=0; i<3; ++i) {
+        int v = d.value(keys[i]).toInt(-1);
+        m_deviceRows[i+9]->setText(v<0 ? QStringLiteral("未知") : v ? QStringLiteral("● 正常") : QStringLiteral("● 采样失败"));
+        m_deviceRows[i+9]->setStyleSheet(v<0 ? "" : v ? "color:#16a085" : "color:#e45454");
+    }
 }
 
 // ---------------------------------------------------------------- 状态页
@@ -872,11 +963,13 @@ void MainWindow::onNotice(const QString &text)
 
 void MainWindow::onStatus(const QJsonObject &st)
 {
+    m_deviceTimeout->start(8000);
+    updateDevice(st.value("device").toObject());
     const QJsonValue ageV = st.value(QLatin1String("last_age_s"));
     const QJsonObject link = st.value(QLatin1String("link")).toObject();
     const double age = ageV.isNull() ? 1e9 : ageV.toDouble();
     const QString source = st.value(QLatin1String("source")).toString();
-    const bool fresh = link.isEmpty() ? age < 30.0 : link.value(QLatin1String("online")).toBool();
+    const bool fresh = st.value("online").toBool();
     const bool fromDevice = fresh && source != QLatin1String("sim");
 
     const QJsonObject mqtt = st.value(QLatin1String("mqtt")).toObject();
@@ -890,8 +983,8 @@ void MainWindow::onStatus(const QJsonObject &st)
         m_segs[0].detail->setText(QStringLiteral("来源 %1 · 最近帧 %2 秒前 · 周期 %3 秒 · 阈值 %4 秒")
                                       .arg(source.isEmpty() ? QStringLiteral("--") : source)
                                       .arg(age > 1e8 ? QStringLiteral("--") : QString::number(age, 'f', 1))
-                                      .arg(link.value(QLatin1String("report_interval_s")).toString(QStringLiteral("--")))
-                                      .arg(link.value(QLatin1String("offline_timeout_s")).toString(QStringLiteral("--"))));
+                                      .arg(fmt(link.value("report_interval_s")))
+                                      .arg(fmt(link.value("offline_timeout_s"))));
         setDot(m_segs[1].dot, fromDevice);
         m_segs[1].detail->setText(fromDevice
                                       ? QStringLiteral("网口直连 broker · 设备在线")
