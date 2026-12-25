@@ -224,6 +224,7 @@
     <div class="tabs">
       <button class="tab active" id="tabDash">监控</button>
       <button class="tab" id="tabHealth">设备诊断</button>
+      <button class="tab" id="tabOta">固件 OTA</button>
       <button class="tab" id="tabEvents">事件</button>
       <button class="tab" id="tabLog">日志</button>
     </div>
@@ -293,6 +294,32 @@
   </div>
 </section>
 
+<section id="viewOta" class="hidden" style="padding:0 20px 14px">
+  <div class="rulehead">
+    <span class="lbl">固件管理与 OTA</span>
+    <span class="card-sub">先上传并校验 bin，再选择版本下发</span>
+  </div>
+  <div class="healthgrid">
+    <div class="healthcard">
+      <h3>上传固件</h3>
+      <div class="healthrow"><span>版本</span><input class="otaInput" id="otaVersion" placeholder="v0.10"></div>
+      <div class="healthrow"><input type="file" id="otaFile" accept=".bin"></div>
+      <button class="btn" id="otaUpload">上传并校验</button>
+      <div class="card-sub" id="otaTip"></div>
+    </div>
+    <div class="healthcard">
+      <h3>选择升级版本</h3>
+      <select id="otaSelect"></select>
+      <button class="btn" id="otaStart">下发 OTA</button>
+      <div class="card-sub" id="otaJob"></div>
+    </div>
+  </div>
+  <div class="evbox" style="margin-top:10px">
+    <table class="evtable"><thead><tr><th>版本</th><th>大小</th><th>CRC32</th><th>SHA-256</th><th>上传时间</th></tr></thead>
+    <tbody id="otaBody"><tr><td colspan="5">暂无固件</td></tr></tbody></table>
+  </div>
+</section>
+
 <section id="viewLogs" class="hidden" style="padding:0 20px 14px">
   <div class="logwrap">
     <div class="logbar">
@@ -351,6 +378,7 @@ let wsOpen = false;
 let status = null;
 let windowMin = 30;         // 曲线时间窗（分钟）
 let healthTimer = null;
+let otaTimer = null;
 
 /* ============================ 主题 ============================ */
 const html = document.documentElement;
@@ -706,10 +734,12 @@ document.querySelectorAll("[data-win]").forEach((btn) => {
 /* ============================ 事件页（告警规则 + 事件记录） ============================ */
 const viewEvents = document.getElementById("viewEvents");
 const viewHealth = document.getElementById("viewHealth");
-const TAB_IDS = { dash: "tabDash", health: "tabHealth", events: "tabEvents", log: "tabLog" };
+const viewOta = document.getElementById("viewOta");
+const TAB_IDS = { dash: "tabDash", health: "tabHealth", ota: "tabOta", events: "tabEvents", log: "tabLog" };
 
 document.getElementById("tabDash").addEventListener("click", () => switchTab("dash"));
 document.getElementById("tabHealth").addEventListener("click", () => switchTab("health"));
+document.getElementById("tabOta").addEventListener("click", () => switchTab("ota"));
 document.getElementById("tabEvents").addEventListener("click", () => switchTab("events"));
 document.getElementById("tabLog").addEventListener("click", () => switchTab("log"));
 
@@ -719,6 +749,7 @@ function switchTab(name) {
   });
   document.querySelector("main").classList.toggle("hidden", name !== "dash");
   viewHealth.classList.toggle("hidden", name !== "health");
+  viewOta.classList.toggle("hidden", name !== "ota");
   viewEvents.classList.toggle("hidden", name !== "events");
   viewLogs.classList.toggle("hidden", name !== "log");
 
@@ -737,8 +768,57 @@ function switchTab(name) {
     clearInterval(healthTimer);
     healthTimer = null;
   }
+  if (name === "ota") {
+    loadOta();
+    if (otaTimer) clearInterval(otaTimer);
+    otaTimer = setInterval(loadOta, 2000);
+  } else if (otaTimer) {
+    clearInterval(otaTimer);
+    otaTimer = null;
+  }
   if (name === "events") loadEvents();
 }
+
+async function loadOta() {
+  try {
+    const j = await (await fetch("/api/firmware", {cache:"no-store"})).json();
+    const list = j.firmware || [];
+    document.getElementById("otaSelect").innerHTML = list.map(x =>
+      '<option value="' + escHtml(x.version) + '">' + escHtml(x.version) + " · " +
+      Math.round(x.size/1024) + " KiB</option>").join("") || '<option value="">暂无固件</option>';
+    document.getElementById("otaBody").innerHTML = list.map(x =>
+      "<tr><td>" + escHtml(x.version) + "</td><td>" + Math.round(x.size/1024) + " KiB</td><td>" +
+      escHtml(x.crc32 || "--") + "</td><td title=\"" + escHtml(x.sha256) + "\">" +
+      escHtml((x.sha256 || "").slice(0,16)) + "…</td><td>" +
+      new Date((x.uploaded_ts || 0)*1000).toLocaleString("zh-CN",{hour12:false}) + "</td></tr>").join("")
+      || '<tr><td colspan="5">暂无固件</td></tr>';
+    if (j.job) {
+      const p = j.job.size ? Math.floor(j.job.sent*100/j.job.size) : 0;
+      document.getElementById("otaJob").textContent = j.job.status + " · " + p + "% · " + (j.job.error || j.job.result || "");
+    }
+  } catch (e) { document.getElementById("otaTip").textContent = "读取失败：" + e.message; }
+}
+document.getElementById("otaUpload").addEventListener("click", async () => {
+  const version = document.getElementById("otaVersion").value.trim();
+  const file = document.getElementById("otaFile").files[0];
+  if (!version || !file) return;
+  const tip = document.getElementById("otaTip"); tip.textContent = "上传中…";
+  try {
+    const r = await fetch("/api/firmware/" + encodeURIComponent(version), {method:"PUT",body:file});
+    const j = await r.json();
+    tip.textContent = r.ok ? "校验通过：" + j.firmware.crc32 : (j.detail || "上传失败");
+    if (r.ok) loadOta();
+  } catch (e) { tip.textContent = "上传失败：" + e.message; }
+});
+document.getElementById("otaStart").addEventListener("click", async () => {
+  const version = document.getElementById("otaSelect").value;
+  if (!version || !confirm("确认向 STM32 下发 " + version + "？")) return;
+  const r = await fetch("/api/ota", {method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({version})});
+  const j = await r.json();
+  document.getElementById("otaJob").textContent = r.ok ? "已下发，等待设备连接固件服务" : (j.detail || "失败");
+  loadOta();
+});
 
 function healthValue(v, suffix = "") {
   return v === null || v === undefined ? "--" : escHtml(String(v)) + suffix;
@@ -811,6 +891,8 @@ async function loadHealth() {
         ["云端连接", f.connected ? "正常" : "断开", f.connected ? "health-ok" : "health-warn"],
         ["待补传", healthValue(f.pending)],
         ["已发送", healthValue(f.sent_total)],
+        ["云端摘要", healthValue(f.cloud_samples_total) + " 帧 / 聚合 " + healthValue(f.aggregated_total) + " 条"],
+        ["发送确认", f.delivery === "socket_queued_qos0" ? "已进入 MQTT socket（QoS0）" : "PUBACK（QoS1）"],
         ["待确认命令", healthValue(d.pending_commands)],
         ["网关运行", healthValue(j.uptime_s, " 秒")]
       ]);

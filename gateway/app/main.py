@@ -16,7 +16,7 @@ import time
 import threading
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -29,6 +29,7 @@ from app.forwarder import Forwarder
 from app.mqtt_link import MqttLink
 from app.sources import start_sources, sim_set_interval
 from app.store import Store
+from app.ota_manager import OtaManager
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC_DIR = os.path.join(BASE_DIR, "web")
@@ -38,8 +39,15 @@ bus = Bus(config.MAX_POINTS, config.OFFLINE_SEC)
 store = Store(config.DB_PATH, config.KEEP_DAYS)
 mqtt_link = MqttLink(config)
 forwarder = Forwarder(config, store)
+ota_manager = OtaManager(config)
 # 事件统一走 EventSink：类型/级别归一、重复触发抑制、落库、发 edge/alarm
-event_sink = EventSink(store, mqtt_link.publish_alarm,
+def _publish_alarm(event):
+    local = mqtt_link.publish_alarm(event)
+    cloud = forwarder.publish_alarm(event)
+    return local or cloud
+
+
+event_sink = EventSink(store, _publish_alarm,
                        float(getattr(config, "EVENT_SUPPRESS_S", 300)))
 alarm = AlarmEngine(config.ALARM_RULES_PATH, event_sink.emit)
 
@@ -463,6 +471,46 @@ def api_control(c: Control):
 @app.get("/api/commands")
 def api_commands():
     return _command_snapshot()
+
+
+@app.get("/api/firmware")
+def api_firmware():
+    return {"firmware": ota_manager.catalog(), "job": ota_manager.snapshot(),
+            "history": ota_manager.history[-20:]}
+
+
+@app.put("/api/firmware/{version}")
+async def api_upload_firmware(version: str, request: Request):
+    try:
+        data = await request.body()
+        return {"ok": True, "firmware": ota_manager.upload(version, data)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+class OtaStart(BaseModel):
+    version: str
+
+
+@app.post("/api/ota")
+def api_ota_start(req: OtaStart):
+    global next_cmd_id
+    with command_lock:
+        cmd_id = next_cmd_id
+        next_cmd_id = (next_cmd_id % 2147483647) + 1
+    with command_lock:
+        pending_commands[cmd_id] = {"cmd": "ota", "val": req.version,
+                                    "created": time.monotonic(), "status": "waiting_ack"}
+    try:
+        job = ota_manager.start(req.version, cmd_id, mqtt_link.publish_command_payload)
+    except ValueError as exc:
+        with command_lock:
+            pending_commands.pop(cmd_id, None)
+        raise HTTPException(400, str(exc))
+    if job["status"] == "publish_failed":
+        with command_lock:
+            pending_commands[cmd_id]["status"] = "publish_failed"
+    return {"ok": job["status"] != "publish_failed", "cmd_id": cmd_id, "job": job}
 
 
 @app.websocket("/ws")

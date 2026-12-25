@@ -147,10 +147,13 @@ class MqttLink:
         )
 
     def publish_cmd(self, cmd_id: int, name: str, val) -> bool:
+        return self.publish_command_payload({"cmd_id": cmd_id, "cmd": name, "val": val})
+
+    def publish_command_payload(self, body: dict) -> bool:
         if self.client is None or not self.connected:
             return False
-        body = json.dumps({"cmd_id": cmd_id, "cmd": name, "val": val}, separators=(",", ":"))
-        info = self.client.publish(self.topic_down, body, qos=0)
+        payload = json.dumps(body, separators=(",", ":"))
+        info = self.client.publish(self.topic_down, payload, qos=0)
         return info.rc == mqtt.MQTT_ERR_SUCCESS
 
     def publish_alarm(self, event: dict) -> bool:

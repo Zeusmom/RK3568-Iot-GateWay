@@ -8,9 +8,43 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from app import main
 from app.bus import Bus
+from app.forwarder import Forwarder
 
 
 class ReplayTest(unittest.IsolatedAsyncioTestCase):
+    def test_forwarder_aggregates_complete_windows(self):
+        class Cfg:
+            CLOUD_BATCH = 50
+            CLOUD_POLL_S = 0.01
+            CLOUD_AGGREGATE_S = 10
+            CLOUD_QOS = 0
+            CLOUD_ACK_TIMEOUT = 1
+            CLOUD_TOPIC = "cloud/property"
+            CLOUD_ALARM_TOPIC = "cloud/alarm"
+        rows = [
+            {"rowid": 1, "ts": 100.0, "seq": 1, "temp": 1, "humi": 2, "lux": 3,
+             "press": 4, "temp_ext": None, "humi_ext": None, "source": "mqtt"},
+            {"rowid": 2, "ts": 105.0, "seq": 2, "temp": 2, "humi": 3, "lux": 4,
+             "press": 5, "temp_ext": None, "humi_ext": None, "source": "mqtt"},
+        ]
+        class Info:
+            rc = 0
+            def wait_for_publish(self, timeout): pass
+            def is_published(self): return True
+        class Client:
+            def __init__(self): self.payloads = []
+            def publish(self, topic, body, qos): self.payloads.append(json.loads(body)); return Info()
+        class Store:
+            def pending_count(self): return len(rows)
+            def fetch_pending(self, limit): return rows
+            def mark_forwarded(self, ids): self.ids = ids
+        f = Forwarder(Cfg, Store())
+        f.client = Client()
+        f.connected = True
+        batches = f._select_batches(rows, now=130)
+        self.assertEqual(len(batches), 1)
+        self.assertEqual(batches[0][0][-1]["seq"], 2)
+        self.assertEqual(batches[0][1]["aggregate"]["count"], 2)
     def test_diag_is_separate_and_expires(self):
         link = main.MqttLink(main.config)
         link.on_diag = main._receive_diag

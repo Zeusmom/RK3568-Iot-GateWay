@@ -25,9 +25,13 @@ class Forwarder:
         self.client = None
         self.connected = False
         self.topic = cfg.CLOUD_TOPIC
+        self.topic_alarm = getattr(cfg, "CLOUD_ALARM_TOPIC", self.topic)
         self.sent_total = 0
         self.last_sent_ts = 0.0
         self.last_error = ""
+        self.aggregated_total = 0
+        self.cloud_samples_total = 0
+        self.last_batch = 0
         self._stop = threading.Event()
         self._thread = None
 
@@ -82,21 +86,45 @@ class Forwarder:
         print(f"[CLOUD] disconnected rc={reason_code}, 数据转入本地缓存")
 
     # ---------------------------- 补传线程 ----------------------------
+    def _select_batches(self, rows, now=None):
+        now = time.time() if now is None else now
+        window = max(1.0, float(getattr(self.cfg, "CLOUD_AGGREGATE_S", 0.0)))
+        groups = {}
+        for row in rows:
+            key = int(float(row["ts"]) // window)
+            groups.setdefault(key, []).append(row)
+        batches = []
+        for key, group in sorted(groups.items()):
+            if window > 0 and (key + 1) * window > now:
+                continue
+            payload = build_payload(group[-1])
+            if len(group) > 1:
+                payload["aggregate"] = {"count": len(group), "window_s": window}
+            batches.append((group, payload))
+        return batches
+
     def _run(self):
         while not self._stop.wait(self.cfg.CLOUD_POLL_S):
             if not self.connected:
                 continue                      # 断网：什么都不做，数据留在库里
             try:
-                rows = self.store.fetch_pending(self.cfg.CLOUD_BATCH)
+                rows = self.store.fetch_pending(max(self.cfg.CLOUD_BATCH, 500))
             except Exception as exc:          # 数据库异常不要弄死补传线程
                 self.last_error = f"db: {exc}"
                 continue
             if not rows:
                 continue
 
+            # 公有云只接收环境状态摘要；SQLite 仍保留全部原始采样。
+            # 每个完整窗口选最后一帧，窗口内其它行标记为已交给摘要出口。
+            window = max(1.0, float(getattr(self.cfg, "CLOUD_AGGREGATE_S", 0.0)))
+            batches = self._select_batches(rows)
+            for group, payload in batches:
+                if len(group) > 1:
+                    self.aggregated_total += len(group) - 1
             acked = []
-            for row in rows:
-                body = json.dumps(build_payload(row), separators=(",", ":"))
+            for group, payload in batches:
+                body = json.dumps(payload, separators=(",", ":"))
                 info = self.client.publish(self.topic, body, qos=self.cfg.CLOUD_QOS)
                 try:
                     info.wait_for_publish(timeout=self.cfg.CLOUD_ACK_TIMEOUT)
@@ -106,7 +134,8 @@ class Forwarder:
                 # QoS1 只有收到 PUBACK 才会 is_published()。
                 done = info.is_published() or (self.cfg.CLOUD_QOS == 0 and info.rc == 0)
                 if done:
-                    acked.append(row["rowid"])
+                    acked.extend(row["rowid"] for row in group)
+                    self.cloud_samples_total += 1
                 else:
                     self.last_error = "publish timeout"
                     break                     # 链路有问题，剩下的下一轮再来
@@ -115,6 +144,7 @@ class Forwarder:
             if acked:
                 self.store.mark_forwarded(acked)
                 self.sent_total += len(acked)
+                self.last_batch = len(acked)
                 self.last_sent_ts = time.time()
 
     # ---------------------------- 状态 ----------------------------
@@ -129,4 +159,16 @@ class Forwarder:
             "sent_total": self.sent_total,
             "last_sent_ts": round(self.last_sent_ts, 1) if self.last_sent_ts else None,
             "last_error": self.last_error,
+            "aggregate_s": getattr(self.cfg, "CLOUD_AGGREGATE_S", 0.0),
+            "cloud_samples_total": self.cloud_samples_total,
+            "aggregated_total": self.aggregated_total,
+            "last_batch": self.last_batch,
+            "delivery": "socket_queued_qos0" if self.cfg.CLOUD_QOS == 0 else "puback_qos1",
         }
+
+    def publish_alarm(self, event: dict) -> bool:
+        if self.client is None or not self.connected:
+            return False
+        body = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+        info = self.client.publish(self.topic_alarm, body, qos=0)
+        return info.rc == mqtt.MQTT_ERR_SUCCESS

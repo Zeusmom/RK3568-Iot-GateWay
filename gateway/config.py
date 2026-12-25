@@ -70,6 +70,7 @@ CLOUD_ENABLED = _env_bool("CLOUD_ENABLED", True)
 CLOUD_HOST = os.getenv("CLOUD_HOST", "127.0.0.1")
 CLOUD_PORT = _env_int("CLOUD_PORT", 1884)
 CLOUD_TOPIC = os.getenv("CLOUD_TOPIC", "cloud/property")
+CLOUD_ALARM_TOPIC = os.getenv("CLOUD_ALARM_TOPIC", CLOUD_TOPIC)
 CLOUD_CLIENT_ID = os.getenv("CLOUD_CLIENT_ID", "k1mini-forwarder")
 CLOUD_USER = os.getenv("CLOUD_USER", "")
 CLOUD_PASS = os.getenv("CLOUD_PASS", "")
@@ -80,6 +81,10 @@ CLOUD_POLL_S = _env_float("CLOUD_POLL_S", 0.5)        # 补传轮询间隔
 CLOUD_QOS = _env_int("CLOUD_QOS", 1)
 CLOUD_ACK_TIMEOUT = _env_float("CLOUD_ACK_TIMEOUT", 5.0)   # QoS1 等 PUBACK 的秒数
 CLOUD_RATE_S = _env_float("CLOUD_RATE_S", 0.0)             # 两条之间的最小间隔，防云平台限速
+CLOUD_AGGREGATE_S = _env_float("CLOUD_AGGREGATE_S", 10.0)  # 公有云环境数据聚合窗口
+CLOUD_FIRMWARE_DIR = os.getenv("CLOUD_FIRMWARE_DIR", "data/firmware")
+CLOUD_OTA_HOST = os.getenv("CLOUD_OTA_HOST", "192.168.10.1")
+CLOUD_OTA_PORT = _env_int("CLOUD_OTA_PORT", 9000)
 
 # ---------------------------- 告警 ----------------------------
 ALARM_ENABLED = _env_bool("ALARM_ENABLED", True)
