@@ -160,6 +160,12 @@
   .logview .l.warn { color: var(--warn); }
   .logview .l.dim { color: var(--muted); }
   .hidden { display: none !important; }
+  .healthgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+  .healthcard { background: var(--panel); border: 1px solid var(--line); border-radius: 11px; padding: 12px 14px; }
+  .healthcard h3 { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+  .healthrow { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
+  .healthrow b { font-variant-numeric: tabular-nums; }
+  .health-ok { color: var(--ok); } .health-warn { color: var(--warn); } .health-bad { color: var(--bad); }
 
   /* ---------------- 告警横幅 / 事件页 ---------------- */
   .alarmbar {
@@ -215,6 +221,7 @@
   <div class="head-right">
     <div class="tabs">
       <button class="tab active" id="tabDash">监控</button>
+      <button class="tab" id="tabHealth">设备诊断</button>
       <button class="tab" id="tabEvents">事件</button>
       <button class="tab" id="tabLog">日志</button>
     </div>
@@ -270,6 +277,17 @@
         <tr><td colspan="8" style="color:var(--muted)">暂无事件</td></tr>
       </tbody>
     </table>
+  </div>
+</section>
+
+<section id="viewHealth" class="hidden" style="padding:0 20px 14px">
+  <div class="rulehead">
+    <span class="lbl">设备健康诊断</span>
+    <button class="btn" id="healthRefresh">立即刷新</button>
+    <span class="card-sub" id="healthUpdated">--</span>
+  </div>
+  <div class="healthgrid" id="healthGrid">
+    <div class="healthcard"><h3>等待诊断数据</h3><div class="healthrow">正在读取网关状态…</div></div>
   </div>
 </section>
 
@@ -330,6 +348,7 @@ let ws = null;
 let wsOpen = false;
 let status = null;
 let windowMin = 30;         // 曲线时间窗（分钟）
+let healthTimer = null;
 
 /* ============================ 主题 ============================ */
 const html = document.documentElement;
@@ -686,9 +705,11 @@ document.querySelectorAll("[data-win]").forEach((btn) => {
 
 /* ============================ 事件页（告警规则 + 事件记录） ============================ */
 const viewEvents = document.getElementById("viewEvents");
-const TAB_IDS = { dash: "tabDash", events: "tabEvents", log: "tabLog" };
+const viewHealth = document.getElementById("viewHealth");
+const TAB_IDS = { dash: "tabDash", health: "tabHealth", events: "tabEvents", log: "tabLog" };
 
 document.getElementById("tabDash").addEventListener("click", () => switchTab("dash"));
+document.getElementById("tabHealth").addEventListener("click", () => switchTab("health"));
 document.getElementById("tabEvents").addEventListener("click", () => switchTab("events"));
 document.getElementById("tabLog").addEventListener("click", () => switchTab("log"));
 
@@ -697,6 +718,7 @@ function switchTab(name) {
     document.getElementById(TAB_IDS[k]).classList.toggle("active", k === name);
   });
   document.querySelector("main").classList.toggle("hidden", name !== "dash");
+  viewHealth.classList.toggle("hidden", name !== "health");
   viewEvents.classList.toggle("hidden", name !== "events");
   viewLogs.classList.toggle("hidden", name !== "log");
 
@@ -707,8 +729,64 @@ function switchTab(name) {
     clearInterval(logTimer);
     logTimer = null;
   }
+  if (name === "health") {
+    loadHealth();
+    if (healthTimer) clearInterval(healthTimer);
+    healthTimer = setInterval(loadHealth, 5000);
+  } else if (healthTimer) {
+    clearInterval(healthTimer);
+    healthTimer = null;
+  }
   if (name === "events") loadEvents();
 }
+
+function healthValue(v, suffix = "") {
+  return v === null || v === undefined ? "--" : escHtml(String(v)) + suffix;
+}
+function healthCard(title, rows) {
+  return '<div class="healthcard"><h3>' + title + '</h3>' +
+    rows.map((r) => '<div class="healthrow"><span>' + r[0] + '</span><b class="' +
+      (r[2] || '') + '">' + r[1] + '</b></div>').join("") + '</div>';
+}
+async function loadHealth() {
+  try {
+    const j = await (await fetch("/api/health")).json();
+    const l = j.link || {};
+    const d = j.diagnostics || {};
+    const f = d.forward || {};
+    const online = l.online;
+    document.getElementById("healthGrid").innerHTML =
+      healthCard("设备链路", [
+        ["状态", online ? "在线" : (d.device_seen ? "离线" : "尚未收到数据"),
+          online ? "health-ok" : "health-bad"],
+        ["最近帧", healthValue(l.last_age_s, " 秒"), online ? "health-ok" : "health-warn"],
+        ["实际周期", healthValue(l.report_interval_s, " 秒")],
+        ["离线阈值", healthValue(l.offline_timeout_s, " 秒")],
+        ["阈值来源", l.interval_source === "observed" ? "最近帧推算" : "配置默认"]
+      ]) +
+      healthCard("MQTT 与数据源", [
+        ["数据源", healthValue(d.device_source)],
+        ["MQTT 连接", d.mqtt_connected ? "正常" : "断开", d.mqtt_connected ? "health-ok" : "health-bad"],
+        ["MQTT 收帧", d.mqtt_source_enabled ? "启用" : "停用"],
+        ["内存点数", healthValue(j.memory_points)],
+        ["数据库行数", healthValue(j.db_rows)]
+      ]) +
+      healthCard("补传与命令", [
+        ["云端连接", f.connected ? "正常" : "断开", f.connected ? "health-ok" : "health-warn"],
+        ["待补传", healthValue(f.pending)],
+        ["已发送", healthValue(f.sent_total)],
+        ["待确认命令", healthValue(d.pending_commands)],
+        ["网关运行", healthValue(j.uptime_s, " 秒")]
+      ]);
+    document.getElementById("healthUpdated").textContent =
+      "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
+  } catch (e) {
+    document.getElementById("healthGrid").innerHTML =
+      '<div class="healthcard"><h3 class="health-bad">诊断读取失败</h3><div class="healthrow">' +
+      escHtml(String(e.message)) + '</div></div>';
+  }
+}
+document.getElementById("healthRefresh").addEventListener("click", loadHealth);
 
 async function loadEvents() {
   try {

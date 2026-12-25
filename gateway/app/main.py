@@ -134,7 +134,7 @@ async def _link_watchdog():
             ev = {
                 "ts": now,
                 "key": "link",
-                "rule": f"无帧超过 {int(config.OFFLINE_SEC)} 秒",
+                "rule": f"无帧超过 {int(round(bus.offline_timeout()))} 秒",
                 "value": round(now - offline_from, 1),
                 "state": "trigger",
                 "msg": "采集端离线：已超时无上报帧",
@@ -180,7 +180,9 @@ async def lifespan(app):
         ts = sample.get("ts") or time.time()
         prev = last_frame["ts"]
         if prev and 1.0 <= ts - prev <= 600.0:
-            state["interval"] = int(round(ts - prev))
+            observed_interval = ts - prev
+            state["interval"] = int(round(observed_interval))
+            bus.set_report_interval(observed_interval)
         last_frame["ts"] = ts
         # paho 在自己的线程回调，这里切回事件循环再进总线
         asyncio.run_coroutine_threadsafe(bus.publish(sample), loop)
@@ -202,6 +204,11 @@ async def lifespan(app):
                 result["status"] = "late_or_unknown"
             elif result["status"] in ("executed", "accepted") and isinstance(body.get("state"), dict):
                 state.update(body["state"])
+                if body["state"].get("interval") is not None:
+                    try:
+                        bus.set_report_interval(float(body["state"]["interval"]))
+                    except (TypeError, ValueError):
+                        pass
             if pending is not None:
                 result["cmd"] = pending["cmd"]
                 result["val"] = pending["val"]
@@ -269,6 +276,7 @@ def api_history(minutes: int = 0):
 
 @app.get("/api/health")
 def api_health():
+    link = bus.link_diagnostics()
     return {
         "ok": True,
         "ts": round(time.time(), 1),
@@ -281,6 +289,15 @@ def api_health():
         },
         "db_rows": store.count(),
         "memory_points": len(bus.samples),
+        "link": link,
+        "diagnostics": {
+            "device_seen": bus.last_rx > 0,
+            "device_source": (bus.latest() or {}).get("source"),
+            "mqtt_source_enabled": config.MQTT_SOURCE_ENABLED,
+            "mqtt_connected": mqtt_link.connected,
+            "forward": forwarder.stats(),
+            "pending_commands": len(_command_snapshot()["pending"]),
+        },
         "clients": len(bus.clients),
         "state": state,
     }
@@ -290,12 +307,13 @@ def api_health():
 def api_status():
     """链路与运行状态：前端顶部的链路状态条靠它判断每一段是否在线。"""
     sample = bus.latest()
-    age = round(time.time() - bus.last_rx, 1) if bus.last_rx else None
+    link = bus.link_diagnostics()
     return {
         "ts": round(time.time(), 1),
         "uptime_s": round(time.time() - STARTED_AT, 0),
-        "online": bus.online(),
-        "last_age_s": age,
+        "online": link["online"],
+        "last_age_s": link["last_age_s"],
+        "link": link,
         "source": sample.get("source") if sample else None,
         "seq": sample.get("seq") if sample else None,
         "count": len(bus.samples),
@@ -318,6 +336,7 @@ def api_status():
         "alarm": alarm.brief(),
         "net": _net_brief(),
         "state": state,
+        "commands": _command_snapshot(),
     }
 
 

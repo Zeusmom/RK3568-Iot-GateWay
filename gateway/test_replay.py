@@ -7,9 +7,21 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from app import main
+from app.bus import Bus
 
 
 class ReplayTest(unittest.IsolatedAsyncioTestCase):
+    def test_observed_interval_expands_offline_timeout(self):
+        bus = Bus(10, 30)
+        self.assertEqual(bus.offline_timeout(), 30)
+        bus.set_report_interval(60)
+        self.assertEqual(bus.offline_timeout(), 160)
+        bus.last_rx = time.time() - 100
+        self.assertTrue(bus.online())
+        bus.last_rx = time.time() - 161
+        self.assertFalse(bus.online())
+        self.assertEqual(bus.link_diagnostics()["interval_source"], "observed")
+
     async def test_command_publish_has_id_and_ack_topic_routes(self):
         link = main.MqttLink(main.config)
         client = Mock()
@@ -40,6 +52,7 @@ class ReplayTest(unittest.IsolatedAsyncioTestCase):
                              "state":{"led":1,"interval":5}})
                 self.assertEqual(main.state["led"], 1)
                 self.assertEqual(main.state["interval"], 5)
+                self.assertEqual(main.bus.report_interval, 5)
                 self.assertFalse(main.pending_commands)
                 self.assertEqual(main.command_results[-1]["status"], "executed")
 

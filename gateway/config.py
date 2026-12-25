@@ -88,6 +88,6 @@ ALARM_TOPIC = os.getenv("ALARM_TOPIC", "edge/alarm")
 # ---------------------------- Web / 存储 ----------------------------
 HTTP_PORT = _env_int("HTTP_PORT", 8000)
 DB_PATH = os.getenv("DB_PATH", "data/gateway.db")
-OFFLINE_SEC = _env_float("OFFLINE_SEC", 30.0)          # 超过该时长无数据判离线
+OFFLINE_SEC = _env_float("OFFLINE_SEC", 30.0)          # 未获得实际周期时的最小离线阈值
 MAX_POINTS = _env_int("MAX_POINTS", 1800)              # 内存曲线点数（约 1 小时 @2s）
 KEEP_DAYS = _env_int("KEEP_DAYS", 7)                   # SQLite 保留天数

@@ -414,10 +414,10 @@ QWidget *MainWindow::buildStatusPage()
     lay->setContentsMargins(16, 14, 16, 12);
     lay->setSpacing(10);
 
-    auto *title = new QLabel(QStringLiteral("链路状态"), page);
+    auto *title = new QLabel(QStringLiteral("链路与设备诊断"), page);
     title->setObjectName(QStringLiteral("title"));
     lay->addWidget(title);
-    auto *sub = new QLabel(QStringLiteral("逐段判断：采集端 → 以太网 → 网关 → MQTT → 云端补传 → 显示端"), page);
+    auto *sub = new QLabel(QStringLiteral("逐段判断并显示设备实际周期、离线阈值、MQTT、补传和命令确认状态"), page);
     sub->setObjectName(QStringLiteral("sub"));
     lay->addWidget(sub);
 
@@ -873,9 +873,10 @@ void MainWindow::onNotice(const QString &text)
 void MainWindow::onStatus(const QJsonObject &st)
 {
     const QJsonValue ageV = st.value(QLatin1String("last_age_s"));
+    const QJsonObject link = st.value(QLatin1String("link")).toObject();
     const double age = ageV.isNull() ? 1e9 : ageV.toDouble();
     const QString source = st.value(QLatin1String("source")).toString();
-    const bool fresh = age < 30.0;
+    const bool fresh = link.isEmpty() ? age < 30.0 : link.value(QLatin1String("online")).toBool();
     const bool fromDevice = fresh && source != QLatin1String("sim");
 
     const QJsonObject mqtt = st.value(QLatin1String("mqtt")).toObject();
@@ -886,9 +887,11 @@ void MainWindow::onStatus(const QJsonObject &st)
 
     if (m_segs.size() == 6) {
         setDot(m_segs[0].dot, fromDevice);
-        m_segs[0].detail->setText(QStringLiteral("来源 %1 · 最近帧 %2 秒前")
+        m_segs[0].detail->setText(QStringLiteral("来源 %1 · 最近帧 %2 秒前 · 周期 %3 秒 · 阈值 %4 秒")
                                       .arg(source.isEmpty() ? QStringLiteral("--") : source)
-                                      .arg(age > 1e8 ? QStringLiteral("--") : QString::number(age, 'f', 1)));
+                                      .arg(age > 1e8 ? QStringLiteral("--") : QString::number(age, 'f', 1))
+                                      .arg(link.value(QLatin1String("report_interval_s")).toString(QStringLiteral("--")))
+                                      .arg(link.value(QLatin1String("offline_timeout_s")).toString(QStringLiteral("--"))));
         setDot(m_segs[1].dot, fromDevice);
         m_segs[1].detail->setText(fromDevice
                                       ? QStringLiteral("网口直连 broker · 设备在线")
