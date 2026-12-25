@@ -17,10 +17,10 @@
 | 断网补传 | 采到即入库，`fwd=0` 当持久化队列；云端恢复后按行号补发。本机 broker 走 QoS1 逐条确认，公有云（巴法云不回 PUBACK）走 QoS0 + 限速 |
 | 阈值告警 | 规则前端可编辑（下限/上限/启用），`hold_s` 防抖，触发与恢复都落库并发 `edge/alarm` |
 | 链路事件 | 超过 `OFFLINE_SEC`（默认 30s）无帧判定离线，写一条 `link` 离线事件；恢复上报再写一条并带离线时长，同样发 `edge/alarm` |
-| 远程控制 | 下行 `led` / `beep` / `interval`，上报周期 1~300 秒 |
+| 远程控制 | 下行 `led` / `beep` / `interval`，通过 `cmd_id` + `edge/ack` 确认执行和实际状态；上报周期 1~300 秒 |
 | 页面看日志 | 通过 `journalctl` 读网关 / mosquitto / 云端 broker 日志，不依赖 SSH |
 | 双出口 failover | 有线 `end1` 优先、板载 WiFi `wlan0` 兜底：网线插拔自动重连，有线「假在线」（carrier 正常但 ping 不到网关）自动降级到 WiFi，恢复后自动回切；出口实时显示在状态页 |
-| MQTT 鉴权 | mosquitto 关匿名 + 账号密码 + 主题 ACL：设备账号只能写 `edge/property`、只能读 `edge/cmd`，网关账号负责下行与 `edge/alarm`，错误密码与跨主题访问都被拒 |
+| MQTT 鉴权 | mosquitto 关匿名 + 账号密码 + 主题 ACL：设备账号写 `edge/property`/`edge/ack`、读 `edge/cmd`；网关账号读 `edge/property`/`edge/ack`、写 `edge/cmd`/`edge/alarm` |
 | 双前端 | Web 单文件（Canvas 手绘图表，零 CDN）+ Qt 5.15 桌面端（**EdgeScope**），都支持深/浅主题 |
 
 ## 2. 系统架构
@@ -61,6 +61,11 @@ broker/主题在 `app_secrets.h` 的 `EDGE_MQTT_*` 宏里配置；`ts` 为 UTC �
 ```json
 {"id":"<seq>","ts":1798008101,"params":{"temp":"6.1","humi":"61.4","lux":"44","press":"1016.5","temp_ext":"null","humi_ext":"null"}}
 ```
+
+控制 API 返回 `cmd_id` 和 `waiting_ack`。设备执行后发布
+`edge/ack`：`{"cmd_id":1,"status":"executed","cmd":"led","state":{"led":1,"interval":5}}`。
+`GET /api/commands` 可查等待确认、超时和最近结果。需在 Mosquitto ACL 允许设备账号写 `edge/ack`、
+网关账号读 `edge/ack` 后再启用此版本；旧的不带 `cmd_id` 命令仍兼容，但不会回 ACK。
 
 ## 3. 界面
 

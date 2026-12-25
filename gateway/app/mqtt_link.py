@@ -43,8 +43,10 @@ class MqttLink:
         self.client = None
         self.connected = False
         self.on_control = None      # 由 main 注入：cmd, val -> None
+        self.on_ack = None
         self.on_sample = None       # 由 main 注入：收到设备上行帧时的回调（线程安全）
         self.topic_down = getattr(cfg, "MQTT_CMD_TOPIC", cfg.MQTT_TOPIC)
+        self.topic_ack = getattr(cfg, "MQTT_ACK_TOPIC", "edge/ack")
         self.topic_up = cfg.MQTT_TOPIC
         self.topic_alarm = getattr(cfg, "ALARM_TOPIC", "edge/alarm")
 
@@ -87,7 +89,8 @@ class MqttLink:
         self.connected = rc == 0
         if self.connected:
             client.subscribe(self.topic_up, 0)
-            print(f"[MQTT] connected, subscribe {self.topic_up} (cmd -> {self.topic_down})")
+            client.subscribe(self.topic_ack, 1)
+            print(f"[MQTT] connected, subscribe {self.topic_up}/{self.topic_ack} (cmd -> {self.topic_down})")
         else:
             print(f"[MQTT] connect failed rc={rc}")
 
@@ -101,6 +104,10 @@ class MqttLink:
         except (json.JSONDecodeError, UnicodeDecodeError):
             return
         if not isinstance(body, dict):
+            return
+        if msg.topic == self.topic_ack:
+            if self.on_ack is not None:
+                self.on_ack(body)
             return
 
         # 设备上行帧（带 params）：交给总线入库/上网页
@@ -132,10 +139,10 @@ class MqttLink:
             qos=0,
         )
 
-    def publish_cmd(self, name: str, val) -> bool:
+    def publish_cmd(self, cmd_id: int, name: str, val) -> bool:
         if self.client is None or not self.connected:
             return False
-        body = json.dumps({"cmd": name, "val": val}, separators=(",", ":"))
+        body = json.dumps({"cmd_id": cmd_id, "cmd": name, "val": val}, separators=(",", ":"))
         info = self.client.publish(self.topic_down, body, qos=0)
         return info.rc == mqtt.MQTT_ERR_SUCCESS
 

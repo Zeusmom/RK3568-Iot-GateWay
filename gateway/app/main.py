@@ -13,6 +13,7 @@ import asyncio
 import json
 import os
 import time
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -44,6 +45,10 @@ alarm = AlarmEngine(config.ALARM_RULES_PATH, event_sink.emit)
 
 ALLOWED_CMDS = ("led", "beep", "interval")
 state = {"led": 0, "beep": 0, "interval": int(config.SIM_INTERVAL_S)}
+command_lock = threading.Lock()
+next_cmd_id = 1
+pending_commands = {}
+command_results = []
 
 # 出口状态由 tools/net-failover.sh 每 10s 写入 /run；没装该服务时返回 None，前端按「未知」处理
 NET_STATE_FILE = os.environ.get("NET_STATE_FILE", "/run/edge-net-failover.json")
@@ -84,6 +89,24 @@ def _apply_control(name: str, val):
     else:
         state[name] = 1 if val in (None, 1, True) else 0
         print(f"[CMD] {name} -> {state[name]}")
+
+
+def _command_snapshot():
+    now = time.monotonic()
+    with command_lock:
+        for item in pending_commands.values():
+            if item["status"] == "waiting_ack" and now - item["created"] >= 5:
+                item["status"] = "timeout"
+        while len(pending_commands) > 64:
+            old_id = next(iter(pending_commands))
+            old = pending_commands.pop(old_id)
+            command_results.append({"cmd_id": old_id, "cmd": old["cmd"],
+                                    "status": old["status"], "ts": time.time()})
+            del command_results[:-32]
+        pending = [{"cmd_id": k, "cmd": v["cmd"], "val": v["val"],
+                    "status": v["status"], "age_s": round(now-v["created"], 1)}
+                   for k, v in pending_commands.items()]
+        return {"pending": pending, "recent": list(command_results[-8:])}
 
 
 async def _link_watchdog():
@@ -164,6 +187,29 @@ async def lifespan(app):
 
     mqtt_link.on_sample = _ingest
     mqtt_link.on_control = _apply_control
+
+    def _command_ack(body):
+        cmd_id = body.get("cmd_id")
+        try:
+            cmd_id = int(cmd_id)
+        except (TypeError, ValueError):
+            return
+        with command_lock:
+            pending = pending_commands.pop(cmd_id, None)
+            result = {"cmd_id": cmd_id, "status": body.get("status", "invalid"),
+                      "cmd": body.get("cmd"), "ts": time.time()}
+            if pending is None:
+                result["status"] = "late_or_unknown"
+            elif result["status"] in ("executed", "accepted") and isinstance(body.get("state"), dict):
+                state.update(body["state"])
+            if pending is not None:
+                result["cmd"] = pending["cmd"]
+                result["val"] = pending["val"]
+            command_results.append(result)
+            del command_results[:-32]
+        print(f"[CMD] ACK {result}")
+
+    mqtt_link.on_ack = _command_ack
     mqtt_link.start()
 
     if config.MQTT_FORWARD:
@@ -207,6 +253,7 @@ def api_latest():
             "mqtt": config.MQTT_SOURCE_ENABLED,
         },
         "state": state,
+        "commands": _command_snapshot(),
     }
 
 
@@ -333,10 +380,26 @@ def api_control(c: Control):
     else:
         val = 1 if (c.val is None or c.val) else 0
 
-    _apply_control(c.cmd, val)
-    sent = mqtt_link.publish_cmd(c.cmd, val)
-    return {"sent": sent, "topic": mqtt_link.topic_down,
-            "payload": {"cmd": c.cmd, "val": val}}
+    global next_cmd_id
+    with command_lock:
+        cmd_id = next_cmd_id
+        next_cmd_id = (next_cmd_id % 2147483647) + 1
+        pending_commands[cmd_id] = {"cmd": c.cmd, "val": val,
+                                    "created": time.monotonic(), "status": "waiting_ack"}
+        sent = mqtt_link.publish_cmd(cmd_id, c.cmd, val)
+        if not sent:
+            pending_commands.pop(cmd_id, None)
+            command_results.append({"cmd_id": cmd_id, "status": "publish_failed",
+                                    "cmd": c.cmd, "ts": time.time()})
+            del command_results[:-32]
+    return {"sent": sent, "cmd_id": cmd_id, "status": "waiting_ack" if sent else "publish_failed",
+            "topic": mqtt_link.topic_down, "ack_topic": mqtt_link.topic_ack,
+            "payload": {"cmd_id": cmd_id, "cmd": c.cmd, "val": val}}
+
+
+@app.get("/api/commands")
+def api_commands():
+    return _command_snapshot()
 
 
 @app.websocket("/ws")

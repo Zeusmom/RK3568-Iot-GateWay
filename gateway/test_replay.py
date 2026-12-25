@@ -10,6 +10,39 @@ from app import main
 
 
 class ReplayTest(unittest.IsolatedAsyncioTestCase):
+    async def test_command_publish_has_id_and_ack_topic_routes(self):
+        link = main.MqttLink(main.config)
+        client = Mock()
+        client.publish.return_value = SimpleNamespace(rc=0)
+        link.client, link.connected = client, True
+        self.assertTrue(link.publish_cmd(123, "led", 1))
+        sent = json.loads(client.publish.call_args.args[1])
+        self.assertEqual(sent, {"cmd_id":123,"cmd":"led","val":1})
+        received = []
+        link.on_ack = received.append
+        body = {"cmd_id":123,"status":"executed","state":{"led":1}}
+        link._on_message(None, None, SimpleNamespace(
+            topic=link.topic_ack, payload=json.dumps(body).encode()))
+        self.assertEqual(received, [body])
+
+    async def test_command_ack_updates_confirmed_state(self):
+        store = main.Store(':memory:')
+        link = main.MqttLink(main.config)
+        link.start = link.stop = Mock()
+        with patch.multiple(main, store=store, mqtt_link=link, bus=main.Bus(10, 30),
+                            forwarder=Mock(), start_sources=AsyncMock(return_value=[])), \
+             patch.multiple(main.config, ALARM_ENABLED=False, MQTT_FORWARD=False):
+            async with main.lifespan(main.app):
+                with main.command_lock:
+                    main.pending_commands[991] = {"cmd":"led","val":1,
+                        "created":time.monotonic(),"status":"waiting_ack"}
+                link.on_ack({"cmd_id":991,"status":"executed","cmd":"led",
+                             "state":{"led":1,"interval":5}})
+                self.assertEqual(main.state["led"], 1)
+                self.assertEqual(main.state["interval"], 5)
+                self.assertFalse(main.pending_commands)
+                self.assertEqual(main.command_results[-1]["status"], "executed")
+
     async def test_replay_only_enters_history(self):
         store = main.Store(':memory:')
         bus = main.Bus(10, 30)
@@ -21,7 +54,7 @@ class ReplayTest(unittest.IsolatedAsyncioTestCase):
         async def receive(seq, ts, replay=False):
             body = dict(id=str(seq), ts=ts, ms=459, replay=replay,
                         params=dict(temp='null', humi='null', lux='24', press='1030.9'))
-            msg = SimpleNamespace(payload=json.dumps(body).encode())
+            msg = SimpleNamespace(payload=json.dumps(body).encode(), topic=link.topic_up)
             await asyncio.to_thread(link._on_message, None, None, msg)
             await asyncio.sleep(0)
 

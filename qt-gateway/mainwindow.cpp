@@ -923,15 +923,26 @@ void MainWindow::onStatus(const QJsonObject &st)
         else if (exitKind == QLatin1String("wifi"))
             exitTxt = QStringLiteral("WiFi ") + exitDev;
 
+        QString cmdText;
+        const QJsonObject commands = st.value(QLatin1String("commands")).toObject();
+        const QJsonArray recent = commands.value(QLatin1String("recent")).toArray();
+        if (!recent.isEmpty()) {
+            const QJsonObject cmd = recent.last().toObject();
+            cmdText = QStringLiteral(" · 命令 #%1 %2：%3")
+                          .arg(cmd.value(QLatin1String("cmd_id")).toInt())
+                          .arg(cmd.value(QLatin1String("cmd")).toString())
+                          .arg(cmd.value(QLatin1String("status")).toString());
+        }
         m_summary->setText(QStringLiteral("数据点 %1 · 库中 %2 行 · 待补传 %3 · 序号 %4 · 周期 %5 秒 · "
-                                          "出口 %6 · 当前告警 %7 条")
+                                          "出口 %6 · 当前告警 %7 条%8")
                                .arg(st.value(QLatin1String("count")).toInt())
                                .arg(st.value(QLatin1String("db_rows")).toInt())
                                .arg(fwd.value(QLatin1String("pending")).toInt())
                                .arg(st.value(QLatin1String("seq")).toInt())
                                .arg(state.value(QLatin1String("interval")).toInt())
                                .arg(exitTxt)
-                               .arg(activeAlarms.size()));
+                                .arg(activeAlarms.size())
+                                .arg(cmdText));
     }
     if (m_ctrlState) {
         m_ctrlState->setText(QStringLiteral("当前状态：LED %1 · 蜂鸣器 %2 · 上报周期 %3 秒")

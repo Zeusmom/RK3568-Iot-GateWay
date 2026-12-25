@@ -186,7 +186,7 @@ void ApiClient::sendControl(const QString &cmd, int val)
         }
         const QJsonObject root = parseObject(reply->readAll());
         emit notice(root.value(QLatin1String("sent")).toBool()
-                        ? QStringLiteral("命令已下发")
+                        ? QStringLiteral("命令 #%1 已下发，等待设备确认").arg(root.value(QLatin1String("cmd_id")).toInt())
                         : QStringLiteral("命令未发出（链路未就绪）"));
         requestStatus();
     });

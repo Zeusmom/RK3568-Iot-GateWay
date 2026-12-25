@@ -609,12 +609,18 @@ async function pollStatus() {
       : (net.exit_kind === "wired" ? "有线 " + net.exit_dev
         : net.exit_kind === "wifi" ? "WiFi " + net.exit_dev
         : net.exit_dev);
+    const recentCmd = st.commands && st.commands.recent && st.commands.recent.length
+      ? st.commands.recent[st.commands.recent.length - 1]
+      : null;
+    const cmdText = recentCmd
+      ? " · 命令 #" + recentCmd.cmd_id + " " + escHtml(recentCmd.cmd || "") + ": " + escHtml(recentCmd.status)
+      : "";
     meta.innerHTML =
       "数据点 <b>" + st.count + "</b> · 库中 <b>" + st.db_rows + "</b> 行 · 待补传 <b>" +
       (fwd ? fwd.pending : "--") + "</b> · 序号 <b>" +
       (st.seq === null ? "--" : st.seq) + "</b> · 来源 <b>" + (st.source || "--") +
       "</b> · 出口 <b>" + netTxt + "</b> · 周期 <b>" + (st.state ? st.state.interval : "--") + "s</b> · 运行 <b>" +
-      Math.round(st.uptime_s / 60) + " 分钟</b>";
+       Math.round(st.uptime_s / 60) + " 分钟</b>" + cmdText;
   }
 
   // 告警横幅
@@ -643,6 +649,7 @@ document.querySelectorAll("[data-cmd]").forEach((btn) => {
       });
       const j = await r.json();
       if (!j.sent) console.warn("命令未发送成功", j);
+      else console.info("命令 #" + j.cmd_id + " 已发送，等待 STM32 确认");
     } catch (e) {
       console.warn("控制失败", e);
     }
