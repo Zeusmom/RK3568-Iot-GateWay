@@ -22,6 +22,15 @@ def _device_ts(msg):
     return ts
 
 
+def _device_ms(msg):
+    """取固件上报的秒内毫秒（ms 字段，0~999）；缺失或越界返回 0。"""
+    try:
+        ms = int(float(msg.get("ms")))
+    except (TypeError, ValueError):
+        return 0
+    return ms if 0 <= ms <= 999 else 0
+
+
 def _num(value):
     """把固件的字符串数值转成 float；"null"/空/非法一律返回 None（不伪造 0）。"""
     if value is None:
@@ -51,8 +60,12 @@ def parse_frame(payload: bytes):
     except (TypeError, ValueError):
         seq = 0
 
-    # 优先用设备时间（端到端时延可追溯），固件未授时才回退网关本地时间
+    # 优先用设备时间（端到端时延可追溯），固件未授时才回退网关本地时间。
+    # 固件的 ts 只到秒，秒内毫秒单独放在 ms 字段，这里拼成带毫秒的秒值，
+    # 库里仍存 REAL 秒，Web/Qt 那边照旧 *1000 即可，不用改协议。
     ts = _device_ts(msg)
+    if ts is not None:
+        ts = round(ts + _device_ms(msg) / 1000.0, 3)
     sample = {"ts": ts if ts is not None else round(time.time(), 1), "seq": seq}
     for key in METRIC_KEYS:
         sample[key] = _num(params.get(key))
