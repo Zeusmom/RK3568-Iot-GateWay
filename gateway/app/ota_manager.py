@@ -1,18 +1,18 @@
-"""本地固件库和一次性裸 TCP OTA 服务。
-
-STM32 现有 Bootloader 接收的是原始 bin 字节流，因此这里不伪装成 HTTP OTA：
-管理 API 负责校验和登记，服务线程只在一次升级任务期间发送已登记的 bin。
-"""
+"""STM32 chunk1 分块服务。下载按设备 ACK 计数，启动结果来自 edge/diag。"""
 
 import hashlib
 import json
 import os
 import re
 import socket
+import struct
 import threading
 import time
 import zlib
-import struct
+
+BLOCK = 4096
+ACTIVE = ("waiting_device", "sending", "reconnecting", "applying", "testing")
+BOOT_RESULT = {3: "rejected", 4: "testing", 5: "confirmed", 6: "rolled_back"}
 
 
 class OtaManager:
@@ -22,6 +22,8 @@ class OtaManager:
         os.makedirs(self.root, exist_ok=True)
         self.lock = threading.Lock()
         self.job = None
+        self.boot_seq = None
+        self.done = threading.Event()
         self.history = []
         self._load_history()
 
@@ -103,86 +105,140 @@ class OtaManager:
         path = os.path.join(self.root, version + ".bin")
         if not os.path.isfile(path):
             raise ValueError("固件版本不存在")
-        if self.job and self.job["status"] in ("waiting_device", "sending"):
-            raise ValueError("已有 OTA 任务正在执行")
-        data = open(path, "rb").read()
+        with open(path, "rb") as f:
+            data = f.read()
+        if not 8 <= len(data) <= 960 * 1024:
+            raise ValueError("固件大小无效")
         crc = zlib.crc32(data) & 0xffffffff
         job = {"version": version, "cmd_id": cmd_id, "status": "waiting_device",
                "size": len(data), "sent": 0, "crc32": f"0x{crc:08X}",
-               "started_ts": time.time(), "error": "", "protocol": "chunk1"}
+               "started_ts": time.time(), "error": "", "protocol": "chunk1",
+               "reconnects": 0, "retries": 0}
         with self.lock:
+            if self.job and self.job["status"] in ACTIVE:
+                raise ValueError("已有 OTA 任务正在执行")
             self.job = job
+            self.done.clear()
+            job["previous_seq"] = self.boot_seq
         body = {"cmd_id": cmd_id, "cmd": "ota", "proto": "chunk1",
                 "host": self.cfg.CLOUD_OTA_HOST, "port": self.cfg.CLOUD_OTA_PORT,
                 "size": len(data), "crc": f"0x{crc:08X}"}
-        if not publish(body):
-            job["status"] = "publish_failed"
-            job["error"] = "edge/cmd publish failed"
-            return job
-        ready = threading.Event()
-        threading.Thread(target=self._serve, args=(data, job, ready), daemon=True, name="ota-serve").start()
-        if not ready.wait(2.0):
-            job["status"] = "failed"
-            job["error"] = "OTA TCP 服务启动失败"
-            return job
-        return job
-
-    def _serve(self, data, job, ready):
-        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server = None
         try:
+            server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             server.bind(("0.0.0.0", self.cfg.CLOUD_OTA_PORT))
-            server.listen(1)
-            ready.set()
-            server.settimeout(180)
-            conn, _ = server.accept()
-            with conn:
-                job["status"] = "sending"
-                conn.settimeout(30)
-                for seq, pos in enumerate(range(0, len(data), 4096)):
-                    block = data[pos:pos + 4096]
-                    header = struct.pack("<IIIHH", 0x4F544133, seq, pos, len(block), 0)
-                    frame_crc = zlib.crc32(header)
-                    frame_crc = zlib.crc32(block, frame_crc) & 0xffffffff
-                    frame = header + block + struct.pack("<I", frame_crc)
-                    acknowledged = False
-                    for attempt in range(3):
-                        conn.sendall(frame)
-                        ack = self._recv_exact(conn, 16)
-                        if len(ack) != 16:
-                            continue
-                        magic, ack_seq, next_pos, status = struct.unpack("<IIII", ack)
-                        if magic == 0x4F544134 and ack_seq == seq and status == 0 and next_pos == pos + len(block):
-                            acknowledged = True
-                            break
-                    if not acknowledged:
-                        raise RuntimeError(f"device chunk ACK failed seq={seq} offset={pos}")
-                    job["sent"] = pos + len(block)
-                    job["last_ack"] = seq
-                job["status"] = "sent"
-            job["finished_ts"] = time.time()
-            job["result"] = "all chunks acknowledged; device will reboot and Bootloader will apply"
+            server.listen(2)
+            if not publish(body):
+                raise RuntimeError("edge/cmd publish failed")
+            threading.Thread(target=self._serve, args=(server, data, job),
+                             daemon=True, name="ota-serve").start()
         except Exception as exc:
-            ready.set()
-            job["status"] = "failed"
-            job["error"] = str(exc)
-        finally:
-            server.close()
+            if server:
+                server.close()
+            self._finish(job, "publish_failed", str(exc))
+        return dict(job)
+
+    def _finish(self, job, status, error=""):
+        with self.lock:
+            job.update(status=status, error=error, finished_ts=time.time())
+            self.history.append(dict(job, action="ota"))
+            self._save_history()
+
+    def note_boot(self, data):
+        seq = data.get("ota_seq")
+        state = data.get("ota_state")
+        if type(seq) is not int or type(state) is not int:
+            return
+        with self.lock:
+            self.boot_seq = seq
+            job = self.job
+            if (not job or job["status"] not in ("applying", "testing")
+                    or data.get("ota_crc") != job["crc32"] or state not in BOOT_RESULT):
+                return
+            previous = job["previous_seq"]
+            if previous is not None and not 0 < (seq - previous) % 2**32 < 2**31:
+                return
+            job.update(boot_seq=seq, reported_fw=data["fw"])
+            if state == 4:
+                job["status"] = "testing"
+            else:
+                job["result"] = BOOT_RESULT[state]
+                self.done.set()
+
+    def _serve(self, server, data, job):
+        try:
+            with server:
+                server.settimeout(45)
+                while True:
+                    conn, _ = server.accept()
+                    try:
+                        with conn:
+                            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                            conn.settimeout(6)
+                            job["status"] = "sending"
+                            self._send_blocks(conn, data, job)
+                        break
+                    except OSError as exc:
+                        # 丢弃不完整 ACK，重连后从首个未确认块重发。
+                        if job["reconnects"] >= 2:
+                            raise
+                        job.update(status="reconnecting", last_disconnect=str(exc),
+                                   reconnects=job["reconnects"] + 1)
+                        server.settimeout(8)
+            job.update(status="applying", transfer_finished_ts=time.time())
+            self.done.wait(180)
             with self.lock:
-                self.history.append(dict(job, action="ota"))
-                self._save_history()
+                result = job.get("result", "unconfirmed")
+            self._finish(job, result, "未收到启动确认" if result == "unconfirmed" else "")
+        except Exception as exc:
+            self._finish(job, "failed", f'{job["status"]} seq={job["sent"] // BLOCK} '
+                         f'offset={job["sent"]}: {exc}')
+
+    def _send_blocks(self, conn, data, job):
+        for pos in range(job["sent"], len(data), BLOCK):
+            seq, block = pos // BLOCK, data[pos:pos + BLOCK]
+            packet = struct.pack("<IIIHH", 0x4F544133, seq, pos, len(block), 0) + block
+            frame = packet + struct.pack("<I", zlib.crc32(packet))
+            for attempt in range(3):
+                start = time.monotonic()
+                job.update(waiting_seq=seq, waiting_since=time.time())
+                conn.sendall(frame)
+                ack = self._recv_exact(conn, 16)
+                magic, ack_seq, end, code = struct.unpack("<IIII", ack)
+                if magic != 0x4F544134 or ack_seq != seq:
+                    raise RuntimeError(f"invalid ACK seq={ack_seq}")
+                if code == 3 and end == pos and attempt < 2:
+                    job["retries"] += 1
+                    continue
+                if code or end != pos + len(block):
+                    raise RuntimeError(f"device ACK code={code} next={end}")
+                job.update(sent=end, last_ack=seq, last_ack_ts=time.time(), waiting_seq=None,
+                           ack_ms=round((time.monotonic() - start) * 1000, 1))
+                break
 
     @staticmethod
     def _recv_exact(conn, size):
         data = bytearray()
+        deadline = time.monotonic() + 6
         while len(data) < size:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("ACK timeout")
+            conn.settimeout(remaining)
             block = conn.recv(size - len(data))
             if not block:
-                break
+                raise ConnectionError(f"EOF after {len(data)} ACK bytes")
             data.extend(block)
+        conn.settimeout(6)
         return bytes(data)
 
     def snapshot(self):
         with self.lock:
-            return dict(self.job) if self.job else None
+            if not self.job:
+                return None
+            job = dict(self.job)
+            if job["status"] == "sending" and job.get("waiting_seq") is not None:
+                job["wait_s"] = round(max(0, time.time() - job["waiting_since"]), 1)
+            return job
 

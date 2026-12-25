@@ -87,6 +87,7 @@ def _receive_diag(data):
         device_diag = (time.monotonic(), data)
         bus.set_report_interval(data["interval"], "device")
         state["interval"] = data["interval"]
+    ota_manager.note_boot(data)
 
 
 def _device_snapshot():
@@ -363,6 +364,7 @@ def api_status():
         "ts": round(time.time(), 1),
         "uptime_s": round(time.time() - STARTED_AT, 0),
         "online": link["online"],
+        "ota": ota_manager.snapshot(),
         "last_age_s": link["last_age_s"],
         "link": link,
         "source": sample.get("source") if sample else None,
@@ -509,7 +511,8 @@ def api_ota_start(req: OtaStart):
         raise HTTPException(400, str(exc))
     if job["status"] == "publish_failed":
         with command_lock:
-            pending_commands[cmd_id]["status"] = "publish_failed"
+            pending_commands.pop(cmd_id, None)
+        raise HTTPException(503, job["error"])
     return {"ok": job["status"] != "publish_failed", "cmd_id": cmd_id, "job": job}
 
 

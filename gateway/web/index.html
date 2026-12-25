@@ -593,7 +593,7 @@ async function loadHistory() {
 function connectWS() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   ws = new WebSocket(proto + "://" + location.host + "/ws");
-  ws.onopen = () => { wsOpen = true; setOnline(true); };
+  ws.onopen = () => { wsOpen = true; pollStatus(); };
   ws.onclose = () => { wsOpen = false; setOnline(false); setTimeout(connectWS, 2000); };
   ws.onerror = () => { wsOpen = false; setOnline(false); };
   ws.onmessage = (ev) => {
@@ -605,9 +605,21 @@ function connectWS() {
 }
 
 /* ============================ 在线状态 ============================ */
-function setOnline(ok) {
+function otaLabel(job) {
+  if (!job) return "";
+  const phase = {waiting_device:"等待设备连接", sending:"下载中", reconnecting:"等待断点重连",
+    applying:"等待重启", testing:"试运行，等待确认", confirmed:"启动已确认",
+    rolled_back:"已回滚", rejected:"升级被拒绝", unconfirmed:"启动未确认",
+    publish_failed:"下发失败", failed:"传输失败"};
+  const pct = job.size ? Math.floor(job.sent*100/job.size) : 0;
+  return `OTA ${phase[job.status] || job.status} · ${pct}%`;
+}
+function setOnline(ok, job) {
   const tag = document.getElementById("onlineTag");
-  tag.textContent = ok ? "实时在线" : "连接断开";
+  const active = job && ["waiting_device","sending","reconnecting","applying","testing"].includes(job.status);
+  tag.textContent = !wsOpen ? "网页连接断开" : active ? otaLabel(job) :
+    ok ? "采集在线" : "无实时上报";
+  if (active && wsOpen) { tag.className = "tag"; return; }
   tag.className = "tag " + (ok ? "ok" : "bad");
 }
 
@@ -626,6 +638,7 @@ async function pollStatus() {
   }
   const st = status;
   const fresh = st && st.online;
+  setOnline(wsOpen && fresh, st && st.ota);
   const src = st ? st.source : null;
 
   // 统一使用网关动态超时判定
@@ -783,19 +796,25 @@ async function loadOta() {
   try {
     const j = await (await fetch("/api/firmware", {cache:"no-store"})).json();
     const list = j.firmware || [];
-    document.getElementById("otaSelect").innerHTML = list.map(x =>
+    const select = document.getElementById("otaSelect"), selected = select.value;
+    select.innerHTML = list.map(x =>
       '<option value="' + escHtml(x.version) + '">' + escHtml(x.version) + " · " +
       Math.round(x.size/1024) + " KiB</option>").join("") || '<option value="">暂无固件</option>';
+    if (list.some(x => x.version === selected)) select.value = selected;
     document.getElementById("otaBody").innerHTML = list.map(x =>
       "<tr><td>" + escHtml(x.version) + "</td><td>" + Math.round(x.size/1024) + " KiB</td><td>" +
       escHtml(x.crc32 || "--") + "</td><td title=\"" + escHtml(x.sha256) + "\">" +
       escHtml((x.sha256 || "").slice(0,16)) + "…</td><td>" +
       new Date((x.uploaded_ts || 0)*1000).toLocaleString("zh-CN",{hour12:false}) + "</td></tr>").join("")
       || '<tr><td colspan="5">暂无固件</td></tr>';
-    if (j.job) {
-      const p = j.job.size ? Math.floor(j.job.sent*100/j.job.size) : 0;
-      document.getElementById("otaJob").textContent = j.job.status + " · " + p + "% · " + (j.job.error || j.job.result || "");
-    }
+    const job = j.job;
+    document.getElementById("otaStart").disabled = !!job &&
+      ["waiting_device","sending","reconnecting","applying","testing"].includes(job.status);
+    document.getElementById("otaJob").textContent = !job ? "暂无任务" :
+      [job.version, otaLabel(job), `设备已确认 ${job.sent}/${job.size} B`,
+       job.last_ack == null ? "" : `ACK #${job.last_ack} (${job.ack_ms} ms)`,
+       job.wait_s == null ? "" : `等待 ACK #${job.waiting_seq} ${job.wait_s}s`,
+       job.reconnects ? `重连 ${job.reconnects}` : "", job.error].filter(Boolean).join(" · ");
   } catch (e) { document.getElementById("otaTip").textContent = "读取失败：" + e.message; }
 }
 document.getElementById("otaUpload").addEventListener("click", async () => {
@@ -817,7 +836,7 @@ document.getElementById("otaStart").addEventListener("click", async () => {
     body:JSON.stringify({version})});
   const j = await r.json();
   document.getElementById("otaJob").textContent = r.ok ? "已下发，等待设备连接固件服务" : (j.detail || "失败");
-  loadOta();
+  if (r.ok) { loadOta(); pollStatus(); }
 });
 
 function healthValue(v, suffix = "") {
