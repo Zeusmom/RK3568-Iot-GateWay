@@ -149,6 +149,10 @@ async def lifespan(app):
     last_frame = {"ts": 0.0}
 
     def _ingest(sample):
+        # 历史补传只入库并进入北向队列，不覆盖实时读数、刷新在线时间或触发告警。
+        if sample.get("replay"):
+            loop.call_soon_threadsafe(store.insert, sample)
+            return
         # 用相邻帧间隔反推真实上报周期（比配置值更可信，STM32 侧可远程改）
         ts = sample.get("ts") or time.time()
         prev = last_frame["ts"]

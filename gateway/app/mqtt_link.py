@@ -108,6 +108,8 @@ class MqttLink:
             sample = parse_frame(msg.payload)
             if sample is not None:
                 sample["source"] = "mqtt"
+                if body.get("replay") is True:
+                    sample["replay"] = True
                 self.on_sample(sample)
             return
 

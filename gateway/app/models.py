@@ -1,6 +1,7 @@
 """上行报文解析：与 STM32 固件 App/Cloud/app_pack.c 的输出格式严格一致。"""
 
 import json
+import math
 import time
 
 # 固件里所有数值字段都以字符串承载，无效时为 "null"
@@ -17,7 +18,10 @@ def _device_ts(msg):
         ts = float(msg.get("ts"))
     except (TypeError, ValueError):
         return None
-    if ts <= 0 or abs(ts - time.time()) > TS_MAX_SKEW_S:
+    # 300 秒周期下 16384 条历史可跨 57 天。只放宽补传帧的过去时间窗口。
+    age = time.time() - ts
+    max_age = 16384 * 300 if msg.get("replay") is True else TS_MAX_SKEW_S
+    if not math.isfinite(ts) or ts <= 0 or not -TS_MAX_SKEW_S <= age <= max_age:
         return None
     return ts
 
