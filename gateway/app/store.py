@@ -59,14 +59,34 @@ class Store:
             print("[DB] 检测到重复帧，已按 (ts,seq) 去重并建立唯一索引")
         self.conn.execute(
             """CREATE TABLE IF NOT EXISTS events (
-                   ts    REAL NOT NULL,
-                   key   TEXT,
-                   rule  TEXT,
-                   value REAL,
-                   state TEXT,
-                   msg   TEXT
+                   ts      REAL NOT NULL,
+                   type    TEXT,
+                   level   TEXT,
+                   key     TEXT,
+                   rule    TEXT,
+                   value   REAL,
+                   state   TEXT,
+                   msg     TEXT,
+                   ack_ts  REAL,
+                   ack_by  TEXT
                )"""
         )
+        # 老库迁移：补 type/level/ack 列，并按 key/state 回填历史事件
+        ev_cols = {row[1] for row in self.conn.execute("PRAGMA table_info(events)")}
+        if "type" not in ev_cols:
+            self.conn.execute("ALTER TABLE events ADD COLUMN type TEXT")
+            self.conn.execute(
+                "UPDATE events SET type = CASE WHEN key='link' THEN 'link' ELSE 'alarm' END")
+            print("[DB] migrated: events 增加 type 列（历史事件按 key 回填）")
+        if "level" not in ev_cols:
+            self.conn.execute("ALTER TABLE events ADD COLUMN level TEXT")
+            self.conn.execute(
+                "UPDATE events SET level = CASE WHEN state='recover' THEN 'info' ELSE 'warn' END")
+            print("[DB] migrated: events 增加 level 列（历史事件按 state 回填）")
+        if "ack_ts" not in ev_cols:
+            self.conn.execute("ALTER TABLE events ADD COLUMN ack_ts REAL")
+        if "ack_by" not in ev_cols:
+            self.conn.execute("ALTER TABLE events ADD COLUMN ack_by TEXT")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts)")
         self.conn.commit()
         cutoff = time.time() - self.keep_days * 86400
@@ -148,10 +168,10 @@ class Store:
             return
         with self.lock:
             self.conn.execute(
-                "INSERT INTO events (ts, key, rule, value, state, msg)"
-                " VALUES (?,?,?,?,?,?)",
-                (ev.get("ts"), ev.get("key"), ev.get("rule"),
-                 ev.get("value"), ev.get("state"), ev.get("msg")),
+                "INSERT INTO events (ts, type, level, key, rule, value, state, msg)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (ev.get("ts"), ev.get("type"), ev.get("level"), ev.get("key"),
+                 ev.get("rule"), ev.get("value"), ev.get("state"), ev.get("msg")),
             )
             self.conn.commit()
 
@@ -160,11 +180,30 @@ class Store:
             return []
         with self.lock:
             rows = self.conn.execute(
-                "SELECT ts, key, rule, value, state, msg FROM events"
-                " ORDER BY ts DESC LIMIT ?", (max(1, min(1000, limit)),)
+                "SELECT rowid, ts, type, level, key, rule, value, state, msg, ack_ts, ack_by"
+                " FROM events ORDER BY ts DESC LIMIT ?", (max(1, min(1000, limit)),)
             ).fetchall()
-        keys = ("ts", "key", "rule", "value", "state", "msg")
+        keys = ("id", "ts", "type", "level", "key", "rule", "value", "state",
+                "msg", "ack_ts", "ack_by")
         return [dict(zip(keys, r)) for r in rows]
+
+    def ack_event(self, event_id: int, by: str = "web"):
+        """把一条事件标记为已确认；已确认过或不存在返回 None。"""
+        if self.conn is None:
+            return None
+        with self.lock:
+            cur = self.conn.execute(
+                "UPDATE events SET ack_ts=?, ack_by=? WHERE rowid=? AND ack_ts IS NULL",
+                (time.time(), by, event_id))
+            self.conn.commit()
+            if cur.rowcount == 0:
+                return None
+            row = self.conn.execute(
+                "SELECT rowid, ts, type, level, key, rule, value, state, msg, ack_ts, ack_by"
+                " FROM events WHERE rowid=?", (event_id,)).fetchone()
+        keys = ("id", "ts", "type", "level", "key", "rule", "value", "state",
+                "msg", "ack_ts", "ack_by")
+        return dict(zip(keys, row)) if row else None
 
     def count_events(self) -> int:
         if self.conn is None:

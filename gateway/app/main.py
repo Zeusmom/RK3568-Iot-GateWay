@@ -23,6 +23,7 @@ from pydantic import BaseModel
 import config
 from app.alarm import AlarmEngine
 from app.bus import Bus
+from app.events import EventSink, TYPE_LINK
 from app.forwarder import Forwarder
 from app.mqtt_link import MqttLink
 from app.sources import start_sources, sim_set_interval
@@ -36,7 +37,10 @@ bus = Bus(config.MAX_POINTS, config.OFFLINE_SEC)
 store = Store(config.DB_PATH, config.KEEP_DAYS)
 mqtt_link = MqttLink(config)
 forwarder = Forwarder(config, store)
-alarm = AlarmEngine(store, config.ALARM_RULES_PATH, mqtt_link.publish_alarm)
+# 事件统一走 EventSink：类型/级别归一、重复触发抑制、落库、发 edge/alarm
+event_sink = EventSink(store, mqtt_link.publish_alarm,
+                       float(getattr(config, "EVENT_SUPPRESS_S", 300)))
+alarm = AlarmEngine(config.ALARM_RULES_PATH, event_sink.emit)
 
 ALLOWED_CMDS = ("led", "beep", "interval")
 state = {"led": 0, "beep": 0, "interval": int(config.SIM_INTERVAL_S)}
@@ -127,13 +131,9 @@ async def _link_watchdog():
             continue
 
         try:
-            store.insert_event(ev)
+            event_sink.emit(ev, TYPE_LINK)
         except Exception as exc:
-            print(f"[LINK] 事件落库失败: {exc}")
-        try:
-            mqtt_link.publish_alarm(ev)
-        except Exception as exc:
-            print(f"[LINK] 事件外发失败: {exc}")
+            print(f"[LINK] 事件处理失败: {exc}")
         print(f"[LINK] {ev['state']} {ev['msg']}")
 
 
@@ -304,7 +304,17 @@ def api_alarm_rules(u: RulesUpdate):
 
 @app.get("/api/events")
 def api_events(limit: int = 100):
-    return {"events": store.list_events(limit), "total": store.count_events()}
+    return {"events": store.list_events(limit), "total": store.count_events(),
+            "suppress": event_sink.stats()}
+
+
+@app.post("/api/events/{event_id}/ack")
+def api_event_ack(event_id: int, by: str = "web"):
+    """人工确认：只对未确认的事件生效，重复确认返回 404。"""
+    ev = event_sink.ack(event_id, by)
+    if ev is None:
+        raise HTTPException(404, "事件不存在或已确认")
+    return {"ok": True, "event": ev}
 
 
 @app.post("/api/control")

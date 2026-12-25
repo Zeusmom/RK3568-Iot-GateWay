@@ -264,10 +264,10 @@
   <div class="evbox">
     <table class="evtable">
       <thead>
-        <tr><th>时间</th><th>规则</th><th>状态</th><th>数值</th><th>说明</th></tr>
+        <tr><th>时间</th><th>类型</th><th>级别</th><th>规则</th><th>状态</th><th>数值</th><th>说明</th><th>操作</th></tr>
       </thead>
       <tbody id="evBody">
-        <tr><td colspan="5" style="color:var(--muted)">暂无事件</td></tr>
+        <tr><td colspan="8" style="color:var(--muted)">暂无事件</td></tr>
       </tbody>
     </table>
   </div>
@@ -714,7 +714,7 @@ async function loadEvents() {
     renderEvents(j.events);
   } catch (e) {
     document.getElementById("evBody").innerHTML =
-      '<tr><td colspan="5" style="color:var(--bad)">事件加载失败：' + escHtml(String(e.message)) + "</td></tr>";
+      '<tr><td colspan="8" style="color:var(--bad)">事件加载失败：' + escHtml(String(e.message)) + "</td></tr>";
   }
 }
 
@@ -733,23 +733,57 @@ function renderRules(j) {
   }).join("");
 }
 
+const EV_TYPE_TXT = { alarm: "告警", link: "链路", sos: "呼叫" };
+const EV_TYPE_CLR = { alarm: "var(--bad)", link: "var(--warn)", sos: "var(--bad)" };
+const EV_LEVEL_TXT = { info: "提示", warn: "警告", crit: "紧急" };
+const EV_LEVEL_CLR = { info: "var(--muted)", warn: "var(--warn)", crit: "var(--bad)" };
+
 function renderEvents(list) {
   const body = document.getElementById("evBody");
   if (!list || !list.length) {
-    body.innerHTML = '<tr><td colspan="5" style="color:var(--muted)">暂无事件（阈值内正常运行）</td></tr>';
+    body.innerHTML = '<tr><td colspan="8" style="color:var(--muted)">暂无事件（阈值内正常运行）</td></tr>';
     return;
   }
   body.innerHTML = list.map((e) => {
     const t = new Date(e.ts * 1000).toLocaleString("zh-CN", { hour12: false });
+    const type = e.type || "-";
+    const typeTxt = EV_TYPE_TXT[type] || type;
+    const lvl = e.level || "-";
     const st = e.state === "trigger"
-      ? '<span style="color:var(--bad)">告警</span>'
+      ? '<span style="color:var(--bad)">触发</span>'
       : '<span style="color:var(--ok)">恢复</span>';
     const val = (e.value === null || e.value === undefined)
       ? "-" : Number(e.value).toFixed(1);
-    return "<tr><td>" + t + "</td><td>" + escHtml(e.rule || e.key) + "</td><td>" + st +
-           "</td><td>" + val + "</td><td>" + escHtml(e.msg || "") + "</td></tr>";
+    let op = "-";
+    if (e.ack_ts) {
+      op = '<span style="color:var(--ok)">已确认</span> <span style="color:var(--muted)">' +
+        escHtml(e.ack_by || "") + "</span>";
+    } else if (e.state === "trigger") {
+      op = '<button class="btn" data-ack="' + e.id + '">确认</button>';
+    }
+    return "<tr><td>" + t + "</td>" +
+      '<td><span style="color:' + (EV_TYPE_CLR[type] || "var(--muted)") + '">' + typeTxt + "</span></td>" +
+      '<td><span style="color:' + (EV_LEVEL_CLR[lvl] || "var(--muted)") + '">' + (EV_LEVEL_TXT[lvl] || lvl) + "</span></td>" +
+      "<td>" + escHtml(e.rule || e.key) + "</td><td>" + st +
+      "</td><td>" + val + "</td><td>" + escHtml(e.msg || "") + "</td><td>" + op + "</td></tr>";
   }).join("");
 }
+
+document.getElementById("evBody").addEventListener("click", async (ev2) => {
+  const btn = ev2.target.closest("button[data-ack]");
+  if (!btn) return;
+  btn.disabled = true;
+  try {
+    const r = await fetch("/api/events/" + btn.dataset.ack + "/ack", { method: "POST" });
+    if (!r.ok) {
+      const j = await r.json().catch(() => ({}));
+      throw new Error(j.detail || ("HTTP " + r.status));
+    }
+  } catch (e) {
+    alert("确认失败：" + e.message);
+  }
+  loadEvents();
+});
 
 document.getElementById("saveRules").addEventListener("click", async () => {
   const rules = Array.from(document.querySelectorAll(".rulecard")).map((card) => {

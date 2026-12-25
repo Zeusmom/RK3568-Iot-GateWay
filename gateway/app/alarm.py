@@ -32,10 +32,9 @@ EDITABLE = ("lo", "hi", "enabled")
 
 
 class AlarmEngine:
-    def __init__(self, store, path: str, publish):
-        self.store = store
+    def __init__(self, path: str, emit):
         self.path = path
-        self.publish = publish          # fn(event: dict) -> None
+        self.emit = emit                # fn(event: dict) -> bool，由 EventSink 统一落库/抑制/外发
         self.lock = threading.Lock()
         self.cfg = DEFAULT_RULES
         self.active = {}                # key -> {"value","since","msg"}
@@ -161,13 +160,9 @@ class AlarmEngine:
 
         for ev in fired:
             try:
-                self.store.insert_event(ev)
+                self.emit(ev)
             except Exception as exc:
-                print(f"[ALARM] 事件落库失败: {exc}")
-            try:
-                self.publish(ev)
-            except Exception as exc:
-                print(f"[ALARM] 告警外发失败: {exc}")
+                print(f"[ALARM] 事件处理失败: {exc}")
             print(f"[ALARM] {ev['state']} {ev['msg']}")
         return fired
 
