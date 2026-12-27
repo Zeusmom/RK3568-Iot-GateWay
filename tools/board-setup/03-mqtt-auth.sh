@@ -2,10 +2,8 @@
 # mosquitto 账号密码 + 主题 ACL（南向 STM32 ↔ 本机 broker 这一段）
 #
 # 用法：
-#   sudo sh 03-mqtt-auth.sh                 建账号/ACL 并启用，但保留 allow_anonymous true
-#                                           （等固件刷入账号期间不打断数据）
-#   sudo PASS=xxx sh 03-mqtt-auth.sh --close-anon
-#                                           关匿名：只有带账号的客户端能连（最终状态）
+#   新板专用：设置 PASS 和可选的 DEVICE_PASS 后运行。默认关闭匿名。
+#   --allow-anon 仅限隔离网络迁移时临时使用。
 #
 # 账号划分：
 #   stm32   ：只能写 edge/property（上报），只能读 edge/cmd（收命令）
@@ -14,32 +12,39 @@
 
 set -e
 
-PASS=${PASS:-edge2026gw}
+: "${PASS:?Set PASS for the gateway account}"
+DEVICE_PASS=${DEVICE_PASS:-$PASS}
 ACL=/etc/mosquitto/acl
 CONF=/etc/mosquitto/conf.d/dev.conf
 
-if [ "$1" = "--close-anon" ]; then
-    ANON=false
-else
-    ANON=true
-fi
+case "${1:---close-anon}" in
+    --close-anon) ANON=false ;;
+    --allow-anon) ANON=true ;;
+    *) echo "Usage: $0 [--close-anon|--allow-anon]" >&2; exit 2 ;;
+esac
 
 cat > "$ACL" <<'ACL_EOF'
 # 设备：只上报数据，只收命令
 user stm32
 topic write edge/property
+topic write edge/ack
+topic write edge/diag
 topic read edge/cmd
 
 # 网关：读设备上行，写命令与告警
 user gateway
 topic read edge/property
+topic read edge/ack
+topic read edge/diag
 topic write edge/cmd
 topic write edge/alarm
 topic read edge/alarm
 ACL_EOF
 
-mosquitto_passwd -b -c /etc/mosquitto/passwd gateway "$PASS"
-mosquitto_passwd -b /etc/mosquitto/passwd stm32 "$PASS"
+touch /etc/mosquitto/passwd
+chmod 600 /etc/mosquitto/passwd
+mosquitto_passwd -b /etc/mosquitto/passwd gateway "$PASS"
+mosquitto_passwd -b /etc/mosquitto/passwd stm32 "$DEVICE_PASS"
 chmod 640 /etc/mosquitto/passwd
 chown root:mosquitto /etc/mosquitto/passwd
 

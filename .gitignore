@@ -6,6 +6,8 @@ tools/vncviewer64-*.exe
 
 # 运行时数据
 gateway/data/
+gateway/override.conf
+gateway/*.env
 *.db
 *.db-wal
 *.db-shm

@@ -1,5 +1,9 @@
 # STM32 + ARM Linux 异构数据采集与监控终端
 
+**v0.13-ota2**：[部署与验收](DEPLOY.md) · [操作指南](docs/应用使用说明.md) · [阶段总结](docs/项目阶段总结.md) · [配套 STM32 固件](https://github.com/Zeusmom/STM32F407-IoTEdgeGateWay/releases/tag/v0.13-ota2)
+
+新板从 `DEPLOY.md` 开始。网关、Web 和 Qt EdgeScope 都在本仓库。私有凭据由板上的 `/etc/iot-gateway.env` 提供。
+
 > 在一块 KICKPI K1 MINI（RK3568）上做的**工业边缘网关**：STM32F407 负责传感器采集与执行器控制，
 > RK3568 跑 Ubuntu 承担接入、存储、断网补传、阈值告警与可视化，同时提供 **Web** 和 **Qt** 两套界面。
 > 开发全程无屏（SSH + VNC），复用了 `D:\EveryProject\STM32F4Project\IoTEdgeGateway` 的 STM32 工程。
@@ -12,7 +16,7 @@
 
 | 能力 | 说明 |
 |---|---|
-| 实时采集 | 温度 / 湿度 / 光照 / 气压，STM32 周期上报，周期可下发；界面保留紫外与外部探头卡片，但网口版固件已移除 GUVA 且 RS485 编译关闭，这两路暂为 `null` |
+| 实时采集 | 温度 / 湿度 / 光照 / 气压，周期可下发；紫外通道已移除，RS485 外部探头卡片保留为空 |
 | 链路诊断 | 采集端 → 以太网 → 网关 → MQTT → 云端补传 → 显示端，逐段亮灯判断；设备诊断页显示实际周期、最近帧年龄和动态离线阈值 |
 | 断网补传 | 采到即入库，`fwd=0` 当持久化队列；云端恢复后按行号补发。本机 broker 走 QoS1 逐条确认，公有云（巴法云不回 PUBACK）走 QoS0 + 限速 |
 | 阈值告警 | 规则前端可编辑（下限/上限/启用），`hold_s` 防抖，触发与恢复都落库并发 `edge/alarm` |
@@ -115,21 +119,11 @@ broker/主题在 `app_secrets.h` 的 `EDGE_MQTT_*` 宏里配置；`ts` 为 UTC �
 
 - 网线接路由器，`ssh kickpi@<IP>`（Ubuntu，密码同名；root/root 亦可）
 - 保底通道：USB-TTL 接 40Pin **Pin35/37/39**（交叉 TX/RX、GND 共地、VCC 不接），串口 **1500000**
-- 板内：`sudo apt update && sudo apt install -y build-essential git python3 python3-pip qtbase5-dev libqt5charts5-dev`
+- 板内依赖和独立网段配置见 [部署说明](DEPLOY.md)。
 
 ### 5.3 网关部署（板内）
 
-```bash
-# 从 Windows 推送
-scp -r gateway/* kickpi@192.168.1.205:/home/kickpi/iot-gateway/
-
-# 板内装依赖并注册服务
-ssh kickpi@192.168.1.205
-cd ~/iot-gateway
-python3 -m venv .venv && .venv/bin/pip install fastapi uvicorn paho-mqtt
-sudo cp iot-gateway.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now iot-gateway
-```
+按 [DEPLOY.md](DEPLOY.md) 安装 `gateway/requirements.txt` 到 `~/venv`，配置 Mosquitto ACL、systemd 服务及 `override.example.conf`。无硬件时可以先运行模拟模式。
 
 打开 `http://192.168.1.205:8000` 即为 Web 界面。
 
@@ -161,7 +155,7 @@ journalctl -u edge-net-failover -f          # 出口变化会打一行日志
 
 **当前方案：网口直连（MQTT over TCP）。** RK3568 网口A 配静态 `192.168.10.1`，STM32 网口版（B1 拨码 **ON**）
 静态 `192.168.10.2`，经 LAN8720 + LwIP 直连板内 mosquitto 的 `1883` 端口，主题 `edge/property`，
-clientId `stm32-edgegw-eth`；板内同时设 `MQTT_SOURCE_ENABLED=true`、`SIM_ENABLED=false`（见 `gateway/override.conf`）。
+clientId `stm32-edgegw-eth`；板内同时设 `MQTT_SOURCE_ENABLED=true`、`SIM_ENABLED=false`（见 `gateway/override.example.conf`）。
 
 ```c
 // App/Config/app_config.h
@@ -184,15 +178,7 @@ clientId `stm32-edgegw-eth`；板内同时设 `MQTT_SOURCE_ENABLED=true`、`SIM_
 
 ### 5.7 MQTT 鉴权（板内）
 
-```bash
-# 建账号 + ACL（stm32 只能写 edge/property、读 edge/cmd；gateway 反向 + edge/alarm）
-sudo PASS=你的密码 sh tools/board-setup/03-mqtt-auth.sh              # 先保留匿名，等固件刷完
-sudo PASS=你的密码 sh tools/board-setup/03-mqtt-auth.sh --close-anon # 固件与网关都带账号后再关匿名
-```
-
-两端凭据：固件在 `App/Config/app_secrets.h` 的 `EDGE_MQTT_USER/PASS`（编译进 CONNECT 报文），
-网关在 `iot-gateway.service.d/override.conf` 的 `MQTT_USER/MQTT_PASS`。切换顺序必须是
-「先建号（留匿名）→ 刷固件带账号 → 网关带账号 → 关匿名」，否则关匿名那一刻设备就断了，OTA 也发不进去。
+`03-mqtt-auth.sh` 默认关闭匿名，`PASS` 为网关密码，`DEVICE_PASS` 为设备密码。设备可写 `edge/property`、`edge/ack`、`edge/diag`，读 `edge/cmd`。新板按 [部署说明](DEPLOY.md) 建号。已部署设备换密前先准备 SWD 恢复手段。
 
 ## 6. 关键技术点
 
